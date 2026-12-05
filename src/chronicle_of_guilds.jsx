@@ -523,6 +523,8 @@ const DEFAULT_GEMINI_MODEL = 'gemini-flash-latest';
 const CANVAS_GEMINI_MODEL = 'gemini-2.5-flash-preview-09-2025';
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const GEMINI_TIMEOUT_MS = 90000;
+// 画面に表示する版。ブラウザが古い版を表示していないか確認するために使う
+const APP_BUILD = '2026-12-05 #6';
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
@@ -594,6 +596,7 @@ function describeAiError(err) {
   if (status === 401 || status === 403) return 'APIキーに権限がありません。キーを確認してください';
   if (status === 404) return 'モデルが見つかりません。「保存して接続テスト」で利用可能なモデルを選び直してください';
   if (status === 429) return '利用回数の上限に達しました。しばらく待ってから再度お試しください';
+  if (status === 503) return 'Geminiが混雑していて応答できませんでした（HTTP 503）。少し時間をおいてお試しください';
   if (status >= 500) return `Gemini側のエラーです（HTTP ${status}）`;
   return detail || '不明なエラー';
 }
@@ -744,15 +747,64 @@ async function recoverModelSetting(settings) {
 }
 
 // 自前キー利用時、モデルが404なら自動で選び直して1回だけ再試行する
+// 一時的なサーバー側エラー（混雑など）。少し待てば通ることが多い
+function isTransientGeminiError(err) {
+  return [500, 502, 503, 504].includes(err?.httpStatus);
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// 一時的なエラーなら間隔を空けて最大2回まで再試行する
+async function requestGeminiWithRetry(prompt, responseSchema, settings) {
+  const delays = [1500, 4000];
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await requestGemini(prompt, responseSchema, settings);
+    } catch (err) {
+      if (!isTransientGeminiError(err) || attempt >= delays.length) throw err;
+      await sleep(delays[attempt]);
+    }
+  }
+}
+
+// 混雑時の代替モデル：同じ世代の lite → 他の安定版 Flash → その他の順
+function pickOverloadFallbackModel(models, currentModel) {
+  const others = models.filter((m) => m.id !== currentModel && !/preview|exp/.test(m.id));
+  const family = (currentModel.match(/^gemini-\d+(?:\.\d+)?/) || [''])[0];
+  return (
+    others.find((m) => family && m.id.startsWith(family) && /lite/.test(m.id))?.id ||
+    pickRecommendedModel(others.filter((m) => /flash/.test(m.id))) ||
+    pickRecommendedModel(others)
+  );
+}
+
+// 自前キー利用時の復旧つきリクエスト
+// - 404（モデル廃止）：利用可能なモデルを選び直して保存し、再試行
+// - 503など（混雑）：再試行しても駄目なら、その回だけ別モデルで生成（設定は変えない）
 async function requestGeminiWithModelRecovery(prompt, responseSchema, settings) {
   try {
-    return { result: await requestGemini(prompt, responseSchema, settings), model: settings.model, switchedFrom: null };
+    const result = await requestGeminiWithRetry(prompt, responseSchema, settings);
+    return { result, model: settings.model, switchedFrom: null, temporary: false };
   } catch (err) {
-    if (!settings.apiKey || err?.httpStatus !== 404) throw err;
-    const next = await recoverModelSetting(settings);
-    if (!next) throw err;
-    const result = await requestGemini(prompt, responseSchema, { ...settings, model: next });
-    return { result, model: next, switchedFrom: settings.model };
+    if (!settings.apiKey) throw err;
+    if (err?.httpStatus === 404) {
+      const next = await recoverModelSetting(settings);
+      if (!next) throw err;
+      const result = await requestGeminiWithRetry(prompt, responseSchema, { ...settings, model: next });
+      return { result, model: next, switchedFrom: settings.model, temporary: false };
+    }
+    if (isTransientGeminiError(err)) {
+      let fallback = null;
+      try {
+        fallback = pickOverloadFallbackModel(await fetchAvailableModels(settings.apiKey), settings.model);
+      } catch (_e) {
+        // 一覧が取れなければ元のエラーを返す
+      }
+      if (!fallback) throw err;
+      const result = await requestGemini(prompt, responseSchema, { ...settings, model: fallback });
+      return { result, model: fallback, switchedFrom: settings.model, temporary: true };
+    }
+    throw err;
   }
 }
 
@@ -761,8 +813,9 @@ async function callGeminiWithFallback(prompt, responseSchema, fallbackFn) {
   const startedAt = Date.now();
   const elapsed = () => `${((Date.now() - startedAt) / 1000).toFixed(1)}秒`;
   try {
-    const { result, model } = await requestGeminiWithModelRecovery(prompt, responseSchema, settings);
-    setAiStatus({ state: 'ok', message: settings.apiKey ? `${model}・${elapsed()}` : 'Canvas' });
+    const { result, model, temporary } = await requestGeminiWithModelRecovery(prompt, responseSchema, settings);
+    const modelLabel = temporary ? `${model}（${settings.model}が混雑のため一時使用）` : model;
+    setAiStatus({ state: 'ok', message: settings.apiKey ? `${modelLabel}・${elapsed()}` : 'Canvas' });
     return result;
   } catch (err) {
     setAiStatus({
@@ -809,13 +862,17 @@ function AiSettingsPanel() {
       const settings = { apiKey, model };
       saveAiSettings(settings);
       setModelInput(model);
-      const { result: res, model: usedModel, switchedFrom } = await requestGeminiWithModelRecovery(
+      const { result: res, model: usedModel, switchedFrom, temporary } = await requestGeminiWithModelRecovery(
         '接続確認です。message に「接続成功」とだけ入れたJSONを返してください。',
         { type: 'OBJECT', properties: { message: { type: 'STRING' } }, required: ['message'] },
         settings
       );
-      if (switchedFrom) setModelInput(usedModel);
-      const switchNote = switchedFrom ? `「${switchedFrom}」は応答しなかったため「${usedModel}」に切り替えました。` : '';
+      if (switchedFrom && !temporary) setModelInput(usedModel);
+      const switchNote = !switchedFrom
+        ? ''
+        : temporary
+        ? `「${switchedFrom}」が混雑していたため、今回は「${usedModel}」で確認しました（設定は「${switchedFrom}」のまま）。`
+        : `「${switchedFrom}」は応答しなかったため「${usedModel}」に切り替えました。`;
       setAiStatus({ state: 'ok', message: usedModel });
       setTestResult({
         ok: true,
@@ -916,6 +973,7 @@ function AiSettingsPanel() {
         )}
         <p className="text-[10px] text-slate-500">
           接続テスト時に、このキーで使えるモデルの一覧を取得します。使えないモデル名は自動で推奨モデルに切り替わります。
+          （ゲームの版：{APP_BUILD}）
         </p>
         <div className="grid grid-cols-2 gap-2">
           <button
