@@ -524,7 +524,7 @@ const CANVAS_GEMINI_MODEL = 'gemini-2.5-flash-preview-09-2025';
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const GEMINI_TIMEOUT_MS = 90000;
 // 画面に表示する版。ブラウザが古い版を表示していないか確認するために使う
-const APP_BUILD = '2026-12-05 #6';
+const APP_BUILD = '2026-12-05 #7';
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
@@ -536,9 +536,11 @@ function loadAiSettings() {
     return {
       apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '',
       model: typeof parsed.model === 'string' && parsed.model.trim() ? parsed.model.trim() : DEFAULT_GEMINI_MODEL,
+      // 会話劇用モデル。空なら自動（軽量モデルを一覧から選ぶ）
+      dialogueModel: typeof parsed.dialogueModel === 'string' ? parsed.dialogueModel.trim() : '',
     };
   } catch (_e) {
-    return { apiKey: '', model: DEFAULT_GEMINI_MODEL };
+    return { apiKey: '', model: DEFAULT_GEMINI_MODEL, dialogueModel: '' };
   }
 }
 
@@ -546,12 +548,18 @@ function notifyAiListeners() {
   aiListeners.forEach((fn) => fn());
 }
 
-function saveAiSettings(settings) {
+// 渡した項目だけを更新する（未指定の項目は現在の値を保つ）。apiKey を空にすると設定ごと削除。
+function saveAiSettings(partial) {
+  const settings = { ...loadAiSettings(), ...partial };
   try {
     if (settings.apiKey) {
       localStorage.setItem(
         AI_SETTINGS_KEY,
-        JSON.stringify({ apiKey: settings.apiKey.trim(), model: (settings.model || DEFAULT_GEMINI_MODEL).trim() })
+        JSON.stringify({
+          apiKey: settings.apiKey.trim(),
+          model: (settings.model || DEFAULT_GEMINI_MODEL).trim(),
+          dialogueModel: (settings.dialogueModel || '').trim(),
+        })
       );
     } else {
       localStorage.removeItem(AI_SETTINGS_KEY);
@@ -839,6 +847,7 @@ function AiSettingsPanel() {
   const [testResult, setTestResult] = useState(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [availableModels, setAvailableModels] = useState([]);
+  const [dialogueModelInput, setDialogueModelInput] = useState(initial.dialogueModel);
 
   const handleSaveAndTest = async (e) => {
     e.preventDefault();
@@ -859,7 +868,7 @@ function AiSettingsPanel() {
       const autoNote = model !== requested ? `「${requested}」は利用できないため「${model}」を自動選択しました。` : '';
 
       // 2. 保存してから実際に生成できるか確認
-      const settings = { apiKey, model };
+      const settings = { apiKey, model, dialogueModel: dialogueModelInput };
       saveAiSettings(settings);
       setModelInput(model);
       const { result: res, model: usedModel, switchedFrom, temporary } = await requestGeminiWithModelRecovery(
@@ -874,9 +883,12 @@ function AiSettingsPanel() {
         ? `「${switchedFrom}」が混雑していたため、今回は「${usedModel}」で確認しました（設定は「${switchedFrom}」のまま）。`
         : `「${switchedFrom}」は応答しなかったため「${usedModel}」に切り替えました。`;
       setAiStatus({ state: 'ok', message: usedModel });
+      // 会話劇用モデル（自動なら軽量モデルをここで決めて保存）
+      const dialogueModel = await resolveDialogueModel(loadAiSettings());
+      const dialogueNote = `会話劇用：${dialogueModel}${dialogueModelInput ? '' : '（自動選択）'}。`;
       setTestResult({
         ok: true,
-        text: `${autoNote}${switchNote}保存して接続を確認しました（${usedModel}：${String(res?.message || 'OK').slice(0, 20)}）`,
+        text: `${autoNote}${switchNote}保存して接続を確認しました（${usedModel}：${String(res?.message || 'OK').slice(0, 20)}）。${dialogueNote}`,
       });
     } catch (err) {
       const msg = describeAiError(err);
@@ -891,6 +903,7 @@ function AiSettingsPanel() {
     saveAiSettings({ apiKey: '' });
     setKeyInput('');
     setModelInput(DEFAULT_GEMINI_MODEL);
+    setDialogueModelInput('');
     setConfirmClear(false);
     setTestResult({ ok: true, text: 'APIキーを削除しました。AI生成は定型文に切り替わります' });
   };
@@ -899,7 +912,7 @@ function AiSettingsPanel() {
     status.state === 'ok'
       ? { cls: 'text-emerald-300', text: `直近のAI生成：成功（${status.message}）` }
       : status.state === 'error'
-      ? { cls: 'text-rose-300', text: `直近のAI生成：失敗し定型文を使用 — ${status.message}` }
+      ? { cls: 'text-rose-300', text: `直近のAI生成：失敗 — ${status.message}` }
       : status.state === 'nokey'
       ? { cls: 'text-slate-400', text: `直近のAI生成：${status.message}` }
       : null;
@@ -971,7 +984,27 @@ function AiSettingsPanel() {
             className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-[12px] text-slate-100 font-mono"
           />
         )}
+        <label htmlFor="ai-dialogue-model" className="block text-[11px] font-bold text-slate-300">
+          会話劇用モデル（速さ重視）
+        </label>
+        <select
+          id="ai-dialogue-model"
+          value={dialogueModelInput}
+          onChange={(e) => setDialogueModelInput(e.target.value)}
+          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-[12px] text-slate-100 font-mono"
+        >
+          <option value="">自動（軽量モデルを選ぶ）</option>
+          {dialogueModelInput && !availableModels.some((m) => m.id === dialogueModelInput) && (
+            <option value={dialogueModelInput}>{dialogueModelInput}</option>
+          )}
+          {availableModels.map((m) => (
+            <option key={`dm_${m.id}`} value={m.id}>
+              {m.id}
+            </option>
+          ))}
+        </select>
         <p className="text-[10px] text-slate-500">
+          依頼受託・行程・帰還の会話劇は会話劇用モデルで、夜の物語や戦闘描写などの長文は上のモデルで生成します。
           接続テスト時に、このキーで使えるモデルの一覧を取得します。使えないモデル名は自動で推奨モデルに切り替わります。
           （ゲームの版：{APP_BUILD}）
         </p>
@@ -1018,6 +1051,465 @@ function AiSettingsPanel() {
       {statusLine && <div className={`text-[11px] ${statusLine.cls}`}>{statusLine.text}</div>}
     </section>
   );
+}
+
+// ============================================================================
+// 3.5 リアルタイムAI会話劇（依頼受託・行程・完了の3場面）
+// 定型セリフは持たない。AIが使えない場合は「会話省略」のナレーションのみを出す。
+// 生成結果は演出専用で、報酬や勝敗などゲームの計算には一切影響しない。
+// ============================================================================
+const WEATHER_TABLE = [
+  { id: 'clear', label: '快晴', hint: '雲ひとつない青空、乾いた風' },
+  { id: 'cloudy', label: '薄曇り', hint: '鈍い光、どこか落ち着かない空模様' },
+  { id: 'fog', label: '濃霧', hint: '数歩先も霞む白い霧、湿った土の匂い' },
+  { id: 'drizzle', label: '小雨', hint: '冷たい霧雨、ぬかるむ道、外套が重くなる' },
+  { id: 'wind', label: '強風', hint: '旗がはためき、枯れ葉と砂埃が舞う' },
+  { id: 'storm', label: '雷雨', hint: '遠雷が轟き、叩きつける雨で声が通りにくい' },
+  { id: 'snow', label: '粉雪', hint: '白い息、凍える指先、雪を踏む音' },
+  { id: 'muggy', label: '蒸し暑い', hint: '汗ばむ湿気、虫の羽音、苛立ちやすい空気' },
+];
+
+function rollDailyWeather() {
+  const w = pickRandom(WEATHER_TABLE);
+  return { id: w.id, label: w.label };
+}
+
+// その日に受けた依頼の回数から時間帯を決める
+function getTimeOfDay(missionsToday = 0) {
+  return ['朝', '昼下がり', '夕刻', '夜'][Math.min(3, Math.max(0, missionsToday))];
+}
+
+const SCENE_KIND_META = {
+  accept: { label: '依頼受託', min: 3, max: 5 },
+  step: { label: '行程の現地イベント', min: 2, max: 4 },
+  complete: { label: '依頼の決着・帰還', min: 3, max: 6 },
+};
+
+// 登場人物1人分：name / roleTag（表示用の役割）/ firstPerson / profile（AIに渡す人物像）
+function castFromPlayer(saveData) {
+  const p = saveData.profile;
+  return {
+    name: p.name,
+    roleTag: '主人公',
+    firstPerson: p.firstPerson || (p.gender === 'male' ? '俺' : '私'),
+    profile: [
+      `性別：${p.gender === 'male' ? '男性' : '女性'}`,
+      `二つ名：${saveData.reputation?.epithet?.current || '駆け出し'}`,
+      `性格・特徴：${p.freeText?.innateTraits || ''}`,
+      `人生の目的：${p.freeText?.lifeGoal || ''}`,
+      `専門・コネ：${p.freeText?.specialtyAndConnections || ''}`,
+    ].join('／'),
+  };
+}
+
+function castFromMember(m, roleTag) {
+  return {
+    name: m.name,
+    roleTag,
+    firstPerson: m.firstPerson || '私',
+    profile: [
+      `性別：${m.gender === 'male' ? '男性' : '女性'}`,
+      m.freeText?.innateTraits ? `性格・特徴：${m.freeText.innateTraits}` : '',
+      m.freeText?.lifeGoal ? `人生の目的：${m.freeText.lifeGoal}` : '',
+      m.freeText?.specialtyAndConnections || m.specialtyAndConnections
+        ? `専門・コネ：${m.freeText?.specialtyAndConnections || m.specialtyAndConnections}`
+        : '',
+      typeof m.trust === 'number' ? `主人公への信頼度：${m.trust}/1000` : '',
+    ]
+      .filter(Boolean)
+      .join('／'),
+  };
+}
+
+// 主人公・パーティ・1回同行者（いれば）の基本キャスト
+function buildCoreCast(saveData) {
+  const cast = [castFromPlayer(saveData)];
+  (saveData.party || []).forEach((m) => cast.push(castFromMember(m, ROLE_META[m.combatRole]?.label || '仲間')));
+  const escort = saveData.escortCompanion;
+  if (escort) {
+    // 同行者は保存されている情報が少ないため、元のNPC・酒場候補から人物像を補う
+    const source = [...(saveData.npcs || []), ...(saveData.tavernCandidates || [])].find((x) => x.id === escort.id);
+    cast.push(castFromMember({ ...(source || {}), ...escort }, '同行者（非戦闘）'));
+  }
+  return cast;
+}
+
+function castFromGuildMaster(guildId) {
+  const g = GUILD_META[guildId] || GUILD_META.subjugation;
+  return {
+    name: g.master.name,
+    roleTag: `${g.short}ギルド長`,
+    firstPerson: '',
+    profile: `${g.master.title}。${g.name}の長。人柄が分かる口癖：「${g.master.greeting}」`,
+  };
+}
+
+function dedupeCast(cast) {
+  const seen = new Set();
+  return cast.filter((c) => {
+    if (!c?.name || seen.has(c.name)) return false;
+    seen.add(c.name);
+    return true;
+  });
+}
+
+// 場面の指示文を組み立てる
+function buildScenePrompt(spec) {
+  const meta = SCENE_KIND_META[spec.kind];
+  const ws = spec.world || {};
+  const castText = spec.cast
+    .map(
+      (c) =>
+        `- ${c.name}（${c.roleTag}）${c.firstPerson ? `一人称「${c.firstPerson}」` : ''}${c.profile ? `：${c.profile}` : ''}`
+    )
+    .join('\n');
+  const prev = (spec.previousLines || []).map((l) => `${l.speaker}「${l.text}」`).join(' ');
+  return `あなたは中世ヨーロッパ風ファンタジーRPG「ギルド年代記」の会話劇作家です。次の場面の情景と、登場人物どうしの掛け合いを日本語で書いてください。
+
+【場面】${meta.label}：${spec.place}
+【時間・天候】${ws.day || 1}日目の${ws.timeOfDay || '昼'}／${ws.weather?.label || '曇り'}（${ws.weatherHint || ''}）
+【世界情勢】${ws.major || ''}／${ws.minor || ''}
+【依頼】「${spec.mission.title}」依頼人：${spec.mission.client}／目的：${spec.mission.purpose}／標的：${spec.mission.enemy}
+【登場人物】
+${castText}
+【この場面の事実】
+${spec.facts.map((f) => `- ${f}`).join('\n')}
+${prev ? `【直前の場面の会話】${prev}\n` : ''}【演出の狙い】${spec.direction}
+
+【執筆ルール】
+- atmosphere：その場の空気感と情景を1文で（40〜80文字）。天候と時間帯を活かす。
+- dialogues：${meta.min}〜${meta.max}行の掛け合い。1行は40〜80文字、カギ括弧は付けない。
+- speaker は登場人物の名前をそのまま使う。各人物の一人称・性格・専門を守り、口調を書き分ける。
+- 主人公の独り言にしない。仲間どうし・相手役も含めて言葉を交わし合う。
+- 事実に書かれていない金額・アイテム・人物・結果を作らない。数値は事実にあるものだけ使う。
+- 直前の場面と同じ言い回しを繰り返さない。`;
+}
+
+function buildSceneSchema(cast) {
+  return {
+    type: 'OBJECT',
+    properties: {
+      atmosphere: { type: 'STRING' },
+      dialogues: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            speaker: { type: 'STRING', enum: cast.map((c) => c.name) },
+            text: { type: 'STRING' },
+          },
+          required: ['speaker', 'text'],
+        },
+      },
+    },
+    required: ['atmosphere', 'dialogues'],
+  };
+}
+
+// 受け取った結果を検査して整える。使えるセリフが1行もなければ失敗扱い
+function normalizeSceneResult(res, spec) {
+  const byName = new Map(spec.cast.map((c) => [c.name, c]));
+  const clean = (t) =>
+    String(t || '')
+      .trim()
+      .replace(/^[「『"]+|[」』"]+$/g, '')
+      .slice(0, 140);
+  const lines = (Array.isArray(res?.dialogues) ? res.dialogues : [])
+    .map((d) => ({ speaker: String(d?.speaker || '').trim(), text: clean(d?.text) }))
+    .filter((d) => byName.has(d.speaker) && d.text)
+    .slice(0, SCENE_KIND_META[spec.kind].max + 1)
+    .map((d) => ({ ...d, roleTag: byName.get(d.speaker).roleTag }));
+  if (lines.length === 0) throw new Error('会話を受け取れませんでした（空の会話）');
+  return { atmosphere: clean(res?.atmosphere).slice(0, 120), lines };
+}
+
+// 会話劇用モデル：同じ世代の lite → 安定版 lite の最新 → メインモデル
+function pickDialogueModel(models, mainModel) {
+  const stable = models.filter((m) => !/preview|exp/.test(m.id));
+  const family = (mainModel.match(/^gemini-\d+(?:\.\d+)?/) || [''])[0];
+  const sameFamilyLite = stable.find((m) => family && m.id === `${family}-flash-lite`);
+  if (sameFamilyLite) return sameFamilyLite.id;
+  return pickRecommendedModel(stable.filter((m) => /flash-lite/.test(m.id))) || mainModel;
+}
+
+async function resolveDialogueModel(settings) {
+  if (!settings.apiKey) return null;
+  if (settings.dialogueModel) return settings.dialogueModel;
+  try {
+    const picked = pickDialogueModel(await fetchAvailableModels(settings.apiKey), settings.model);
+    saveAiSettings({ dialogueModel: picked });
+    return picked;
+  } catch (_e) {
+    return settings.model;
+  }
+}
+
+// 場面の会話を生成する。成功時 { atmosphere, lines, model }、失敗時は例外
+async function generateSceneDialogue(spec) {
+  const settings = loadAiSettings();
+  const startedAt = Date.now();
+  const elapsed = () => `${((Date.now() - startedAt) / 1000).toFixed(1)}秒`;
+  const prompt = buildScenePrompt(spec);
+  const schema = buildSceneSchema(spec.cast);
+  let model = await resolveDialogueModel(settings);
+  try {
+    let res;
+    try {
+      res = await requestGeminiWithRetry(prompt, schema, { ...settings, model });
+    } catch (err) {
+      if (!settings.apiKey) throw err;
+      if (err?.httpStatus === 404) {
+        // 会話劇用モデルが廃止された：自動選択をやり直して1回だけ再試行
+        saveAiSettings({ dialogueModel: '' });
+        model = (await resolveDialogueModel({ ...settings, dialogueModel: '' })) || settings.model;
+        res = await requestGemini(prompt, schema, { ...settings, model });
+      } else if (isTransientGeminiError(err) && model !== settings.model) {
+        // 混雑：メインモデルで1回だけ試す
+        model = settings.model;
+        res = await requestGemini(prompt, schema, { ...settings, model });
+      } else {
+        throw err;
+      }
+    }
+    const scene = normalizeSceneResult(res, spec);
+    setAiStatus({ state: 'ok', message: `会話劇・${settings.apiKey ? model : 'Canvas'}・${elapsed()}` });
+    return { ...scene, model };
+  } catch (err) {
+    const message = settings.apiKey ? describeAiError(err) : 'APIキー未設定';
+    setAiStatus({
+      state: settings.apiKey ? 'error' : 'nokey',
+      message: settings.apiKey ? `会話劇：${message}（${model}・${elapsed()}）` : 'APIキー未設定のため会話劇を省略しました',
+    });
+    const wrapped = new Error(message);
+    wrapped.cause = err;
+    throw wrapped;
+  }
+}
+
+// 「会話が届くまで待つが、3秒たったら飛ばせる」ボタン
+const SCENE_SKIP_AFTER_MS = 3000;
+
+function SceneGatedButton({ scene, onClick, label, className }) {
+  const loading = scene?.status === 'loading';
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!loading) return undefined;
+    const remain = SCENE_SKIP_AFTER_MS - (Date.now() - scene.startedAt);
+    if (remain <= 0) return undefined;
+    const t = setTimeout(() => tick((n) => n + 1), remain + 20);
+    return () => clearTimeout(t);
+  }, [loading, scene?.startedAt]);
+  const canSkip = loading && Date.now() - scene.startedAt >= SCENE_SKIP_AFTER_MS;
+  const disabled = loading && !canSkip;
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      className={`${className} disabled:opacity-60 disabled:cursor-wait`}
+    >
+      {!loading ? label : canSkip ? '会話を飛ばして進む' : '会話を紡いでいます…'}
+    </button>
+  );
+}
+
+// 会話劇の表示：生成中は入力中表示、届いたら情景→セリフを1行ずつ流す
+const SCENE_LINE_INTERVAL_MS = 650;
+
+function SceneDialogue({ scene }) {
+  const status = scene?.status || 'none';
+  const total = scene?.lines?.length || 0;
+  const [shown, setShown] = useState(0);
+  const endRef = useRef(null);
+
+  useEffect(() => {
+    if (status !== 'ready' || shown >= total) return undefined;
+    const t = setTimeout(() => setShown((n) => n + 1), shown === 0 ? 250 : SCENE_LINE_INTERVAL_MS);
+    return () => clearTimeout(t);
+  }, [status, shown, total]);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [shown, status]);
+
+  if (status === 'none') return null;
+
+  if (status === 'failed') {
+    return (
+      <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5 text-[11px] text-slate-400 leading-relaxed">
+        ※通信エラーのため、この場面の会話は省略されました
+        {scene.message && <span className="block text-[10px] text-slate-500 mt-0.5">（{scene.message}）</span>}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-2 max-h-64 overflow-y-auto" data-scene-status={status}>
+      {status === 'loading' && (
+        <div className="bg-slate-950/90 border border-slate-800 rounded-xl px-3 py-2.5 flex items-center gap-2 text-[11px] text-slate-400">
+          <span className="flex gap-1" aria-hidden="true">
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-bounce" />
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-bounce [animation-delay:150ms]" />
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-bounce [animation-delay:300ms]" />
+          </span>
+          <span>言葉が交わされようとしている…</span>
+        </div>
+      )}
+      {status === 'ready' && (
+        <>
+          {scene.atmosphere && (
+            <p className="text-[11px] text-slate-400 italic leading-relaxed px-1">{scene.atmosphere}</p>
+          )}
+          {scene.lines.slice(0, shown).map((d, i) => (
+            <div key={`sl_${i}`} className="bg-slate-950/90 border border-slate-800 rounded-xl p-2.5 text-xs">
+              <div className="flex items-center gap-1.5 text-[10px] mb-1">
+                <span className="font-extrabold text-amber-300">{d.speaker}</span>
+                {d.roleTag && <span className="text-slate-500">({d.roleTag})</span>}
+              </div>
+              <p className="text-slate-200 leading-relaxed">「{d.text}」</p>
+            </div>
+          ))}
+          {shown < total && (
+            <button
+              type="button"
+              onClick={() => setShown(total)}
+              className="w-full text-[10px] text-slate-500 hover:text-slate-300 py-1"
+            >
+              ▼ タップで全文を表示
+            </button>
+          )}
+        </>
+      )}
+      <div ref={endRef} />
+    </div>
+  );
+}
+
+// ---- 場面ごとの仕様（spec）を組み立てる ----
+function sceneWorld(saveData) {
+  const ws = saveData.worldState || {};
+  const weather = ws.weather || { id: 'cloudy', label: '薄曇り' };
+  const minor = saveData.worldEvents?.current?.minor;
+  const major = saveData.worldEvents?.current?.major;
+  return {
+    day: ws.day || 1,
+    timeOfDay: getTimeOfDay(ws.missionsToday || 0),
+    weather,
+    weatherHint: WEATHER_TABLE.find((w) => w.id === weather.id)?.hint || '',
+    major: major?.title || '',
+    minor: minor ? `${minor.title}${minor.summary ? `（${minor.summary}）` : ''}` : '',
+  };
+}
+
+function sceneMission(mission) {
+  return {
+    title: mission.title || mission.defaultTitle || 'ギルド依頼',
+    client: mission.clientName || 'ギルド斡旋',
+    purpose: mission.purpose || mission.description || '',
+    enemy: mission.enemyName || '不明',
+  };
+}
+
+// 依頼主の人物像：特命ミッションなら対象NPCの情報を使う
+function castFromClient(saveData, mission) {
+  if (!mission.clientName) return null;
+  const npc = [...(saveData.npcs || []), ...(saveData.tavernCandidates || []), ...(saveData.party || [])].find(
+    (x) => x.id === mission.targetNpcId || x.name === mission.clientName
+  );
+  if (npc) return castFromMember(npc, '依頼人');
+  return { name: mission.clientName, roleTag: '依頼人', firstPerson: '', profile: `依頼「${mission.title}」の依頼人` };
+}
+
+// ① 依頼受託
+function buildAcceptSceneSpec(saveData, mission, steps) {
+  const guildId = mission.guildId || 'subjugation';
+  const isPersonal = Boolean(mission.isPersonalMission);
+  const counterpart = isPersonal ? castFromClient(saveData, mission) : castFromGuildMaster(guildId);
+  const core = buildCoreCast(saveData);
+  const g = GUILD_META[guildId] || GUILD_META.subjugation;
+  return {
+    kind: 'accept',
+    place: isPersonal ? `酒場の片隅での密談（${mission.clientName}からの特命）` : `${g.name}の受付カウンター`,
+    world: sceneWorld(saveData),
+    mission: sceneMission(mission),
+    cast: dedupeCast([counterpart, ...core]),
+    facts: [
+      `依頼「${mission.title}」を受託した（危険Lv.${mission.enemyLevel || 1}・全${steps.length}行程）`,
+      `成功報酬は ${formatYen(mission.rewardYen || 0)}`,
+      `主な標的：${mission.enemyName || '不明'}`,
+      core.length === 1 ? '主人公は単独で挑む' : `同行する仲間：${core.slice(1).map((c) => c.name).join('、')}`,
+      ...(saveData.escortCompanion ? [`${saveData.escortCompanion.name}は戦闘に参加しない1回限りの同行者`] : []),
+    ],
+    direction: isPersonal
+      ? '依頼人が抱える事情と覚悟がにじむ密談。仲間は自分の専門やコネを踏まえて意気込みや懸念を口にする。'
+      : 'ギルドの喧騒や張り詰めた空気。ギルド長が依頼の危険を忠告し期待を伝え、仲間が専門・性格を踏まえて意気込みや懸念を語る。',
+    previousLines: [],
+  };
+}
+
+const STEP_DIRECTIONS = {
+  treasure: '隠された仕掛けや財宝を見抜いた人物の得意げな一言と、周りの驚きの掛け合い。戦闘は起きない。',
+  smooth: '巡回や罠を鮮やかにやり過ごす場面。敵に気づかれないよう小声で交わす緊迫したやり取り。戦闘は起きない。',
+  combat: '敵の気配を察知した瞬間の緊張感。身構えながら短く言葉を交わし、戦闘の直前で終える。',
+  combat_boss: '標的との対峙。標的の口上や挑発と、それに応じる一行の覚悟。戦闘の直前で終える。',
+  ambush: '死角から奇襲を受けた瞬間の焦り。前衛・後衛が咄嗟に声を掛け合い連携を取る。戦闘の直前で終える。',
+};
+
+// ② 行程（ダイス判定直後）
+function buildStepSceneSpec(saveData, mission, step, roll, previousLines) {
+  const isBoss = roll.outcomeType === 'combat_boss';
+  const statLabel = STAT_META[step.checkStat]?.label || '能力';
+  const related = step.relatedPerson
+    ? isBoss
+      ? { name: mission.enemyName || step.relatedPerson, roleTag: '標的・主敵', firstPerson: '', profile: `この依頼の標的（${mission.archetype || 'balanced'}型）。敵意を持つ` }
+      : { name: step.relatedPerson, roleTag: '現地の関係者', firstPerson: '', profile: `この行程に関わる人物・存在（${step.desc || ''}）` }
+    : null;
+  const found = roll.foundLoot ? `「${roll.foundLoot.name}」` : roll.foundYen > 0 ? `金貨袋（${formatYen(roll.foundYen)}）` : '';
+  return {
+    kind: 'step',
+    place: `${step.name}（${step.desc || ''}）`,
+    world: sceneWorld(saveData),
+    mission: sceneMission(mission),
+    cast: dedupeCast([...buildCoreCast(saveData), related]),
+    facts: [
+      `判定：${roll.bestHelper.name}が${statLabel}で挑んだ（2D6=${roll.die1 + roll.die2}＋補正${roll.statBonus}＝${roll.totalRoll}）`,
+      `結果：${roll.titleLabel}`,
+      roll.summaryText,
+      ...(found ? [`発見したもの：${found}`] : []),
+      `活躍した人物：${roll.bestHelper.name}`,
+    ],
+    direction: STEP_DIRECTIONS[roll.outcomeType] || STEP_DIRECTIONS.combat,
+    previousLines: previousLines || [],
+  };
+}
+
+const COMPLETE_DIRECTIONS = {
+  clear: '激闘の余韻。依頼人の安堵と感謝、ギルド長の労い、仲間どうしの労い。1回同行者がいれば別れ際の挨拶。',
+  retreat: '戦略撤退して生還した重い空気。ギルド長や仲間から生きて戻ったことへの安堵と、次への誓い。',
+  defeat: '全滅し救助されて目覚めたボロボロの帰還。重苦しい空気の中、生きて戻ったことへの安堵と、次への誓い。',
+  abandon: '自らの判断で依頼を中断し街へ戻った場面。ギルド長の言葉と、悔しさや引き際の判断を語り合う仲間。',
+};
+
+// ③ 依頼の決着・帰還
+function buildCompleteSceneSpec(saveData, mission, outcome, facts, extraCast, previousLines) {
+  const guildId = mission.guildId || 'subjugation';
+  const g = GUILD_META[guildId] || GUILD_META.subjugation;
+  const client = outcome === 'clear' ? castFromClient(saveData, mission) : null;
+  return {
+    kind: 'complete',
+    place:
+      outcome === 'clear'
+        ? `依頼の報告と報酬の受け取り（${g.name}）`
+        : outcome === 'abandon'
+        ? `依頼を中断して戻った${g.name}`
+        : `命からがら戻った${g.name}`,
+    world: sceneWorld(saveData),
+    mission: sceneMission(mission),
+    cast: dedupeCast([castFromGuildMaster(guildId), client, ...buildCoreCast(saveData), ...(extraCast || [])]),
+    facts,
+    direction: COMPLETE_DIRECTIONS[outcome] || COMPLETE_DIRECTIONS.clear,
+    previousLines: previousLines || [],
+  };
 }
 
 // ============================================================================
@@ -2153,6 +2645,9 @@ function sanitizeSaveData(raw) {
   if (cloned.escortCompanion === undefined) {
     cloned.escortCompanion = null;
   }
+  if (cloned.worldState && !cloned.worldState.weather) {
+    cloned.worldState.weather = rollDailyWeather();
+  }
   if (!cloned.profile.stance) cloned.profile.stance = 'balanced';
   if (!cloned.profile.freeText) {
     cloned.profile.freeText = {
@@ -3027,53 +3522,6 @@ function generateRandomDroppedEquipment(level, isBoss = false) {
 // ============================================================================
 // 7. 豊かなセリフ生成エンジン（ギルド長・仲間・職人・戦記描写）
 // ============================================================================
-function buildGuildMasterLine(guildId, scene, ctx = {}) {
-  const pName = ctx.playerName || '冒険者';
-  const mTitle = ctx.missionTitle || '依頼';
-  const rank = ctx.rankLabel || 'G3';
-
-  if (scene === 'accept') {
-    const map = {
-      subjugation: [
-        `「『${mTitle}』だな、${pName}。魔獣の牙は容赦がない。生きて戻って報告しろよ。」`,
-        `「いい目をしているな、${pName}。討伐ギルドの看板に恥じぬ働きを期待しているぞ。」`,
-      ],
-      exploration: [
-        `「『${mTitle}』の調査記録、楽しみにしていますよ、${pName}さん。無理は禁物です。」`,
-        `「未知の領域へ踏み込む勇気と冷静さ、あなたならきっと成果を持ち帰れるはずです。」`,
-      ],
-      commerce: [
-        `「『${mTitle}』の契約成立だ、${pName}。荷と信用を守り抜けば、次の大口も回そう。」`,
-        `「商いは信用が第一。無事に仕事を片付けて戻ってくれば、色をつけてやるさ。」`,
-      ],
-      mediation: [
-        `「『${mTitle}』……いいかい、${pName}。この件は誰にも悟られずに片付けるのが流儀だよ。」`,
-        `「ふふ、頼もしいね。あんたの腕と口の堅さを信じて、この案件を預けるよ。」`,
-      ],
-    };
-    return pickRandom(map[guildId] || map.subjugation);
-  }
-  if (scene === 'rankup') {
-    return `「見事な働きだったな、${pName}！ 本日付で貴殿を『階梯 ${rank}』へ昇進させる。より高難度の依頼も任せるぞ！」`;
-  }
-  return `「無事で戻ったならそれでいい、${pName}。命あっての物種だ、傷を癒やしてまた出直せ。」`;
-}
-
-function buildCompanionReactionLine(ally, scene, ctx = {}) {
-  const pName = ctx.playerName || '相棒';
-  const fp = ally.firstPerson || '私';
-  if (scene === 'quest_accept') {
-    return `「よし、${pName}！ 『${ally.freeText?.growthStrategy?.slice(0, 14) || '得意の戦い方'}』を活かして、${fp}も全力で背中を支えるよ！」`;
-  }
-  if (scene === 'quest_clear') {
-    return `「やったな、${pName}！ 今回の働きもバッチリだった。これなら${fp}の夢にもまた一歩近づけそうだ！」`;
-  }
-  if (scene === 'levelup') {
-    return `「身体が軽いな……！ この調子で鍛え続ければ、もっと強い敵とも渡り合えるはずだ、${pName}！」`;
-  }
-  return `「いつも気にかけてくれてありがとう、${pName}。${fp}も負けずに頑張るよ！」`;
-}
-
 function buildFallbackBattleNarrative(saveData, missionTitle, combats, allWon) {
   if (!Array.isArray(combats) || combats.length === 0) {
     return `${saveData.profile.name}たちは危険な戦火を巧みにやり過ごし、無駄な血を流すことなく任務を遂行した。`;
@@ -3149,6 +3597,35 @@ export default function App() {
   const [nightStoryModal, setNightStoryModal] = useState(null);
   const [confirmResetStep, setConfirmResetStep] = useState(false);
   const aiState = useAiState();
+
+  // ==========================================================================
+  // リアルタイムAI会話劇：場面ごとの生成状態（loading / ready / failed）
+  // ==========================================================================
+  const [sceneMap, setSceneMap] = useState({});
+  // 同じ依頼の中で直前の場面の会話を次の場面に渡し、話をつなげる
+  const questSceneMemoRef = useRef([]);
+
+  const startScene = (spec) => {
+    const id = `scene_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const memoTarget = questSceneMemoRef;
+    setSceneMap((prev) => {
+      // 古い場面は捨てて直近12件だけ保持
+      const kept = Object.fromEntries(Object.entries(prev).slice(-11));
+      return { ...kept, [id]: { status: 'loading', startedAt: Date.now() } };
+    });
+    generateSceneDialogue(spec)
+      .then((scene) => {
+        if (spec.kind !== 'complete') memoTarget.current = scene.lines.slice(-4);
+        setSceneMap((prev) => ({ ...prev, [id]: { status: 'ready', startedAt: prev[id]?.startedAt, ...scene } }));
+      })
+      .catch((err) => {
+        setSceneMap((prev) => ({
+          ...prev,
+          [id]: { status: 'failed', startedAt: prev[id]?.startedAt, message: err?.message || '' },
+        }));
+      });
+    return id;
+  };
 
   // オートセーブ同期
   useEffect(() => {
@@ -3297,6 +3774,7 @@ export default function App() {
         dailyLogs: ['1日目：城塞都市の冒険者ギルドに登録し、新たな旅立ちの日を迎えた。'],
         lastNightSummary: '',
         activeDailyBuff: null,
+        weather: rollDailyWeather(),
       },
       equipments: {
         weapon: starterWeapon,
@@ -3391,24 +3869,27 @@ export default function App() {
   // ==========================================================================
   // 戦闘結果または非戦闘行程の確定処理（戦闘チャット再生完了後に呼び出される）
   // ==========================================================================
-  const finalizeStepWithOptionalCombat = (simOrNull) => {
-    if (!saveData || !activeQuest) return;
+  // 行程の結果を計算する（画面には反映しない）。戦闘の場合はシミュレーション直後に呼び、
+  // 結果をもとに完了場面の会話を戦闘チャット再生中に先行生成する。
+  // ctx: { foundLoot, foundYen, isBoss } … ダイス判定ポップアップ由来の値を明示的に受け取る
+  const computeStepResolution = (simOrNull, ctx = {}) => {
     const nextSave = safeClone(saveData);
+    const memo = questSceneMemoRef.current;
     const mission = activeQuest.mission;
     const updatedLoots = [...activeQuest.pendingLoots];
     const updatedEquips = [...activeQuest.pendingEquips];
     let updatedYen = activeQuest.pendingYen;
     const updatedCombats = [...activeQuest.combats];
 
-    if (dicePopup?.foundLoot) {
-      updatedLoots.push(dicePopup.foundLoot);
+    if (ctx.foundLoot) {
+      updatedLoots.push(ctx.foundLoot);
     }
-    if ((dicePopup?.foundYen || 0) > 0) {
-      updatedYen += dicePopup.foundYen;
+    if ((ctx.foundYen || 0) > 0) {
+      updatedYen += ctx.foundYen;
     }
 
     if (simOrNull) {
-      const isBoss = Boolean(liveCombatModal?.isBoss ?? (dicePopup?.outcomeType === 'combat_boss'));
+      const isBoss = Boolean(ctx.isBoss);
       const sim = simOrNull;
       updatedCombats.push({
         enemyName: sim.enemyName,
@@ -3445,37 +3926,42 @@ export default function App() {
 
         const endedEscort = nextSave.escortCompanion;
         nextSave.escortCompanion = null;
+        const defeatNotes = [
+          `任務失敗……全滅により道中の戦利品をすべて失いました。`,
+          `治療費と救助費用として所持金の半分（${formatYen(lostYen)}）を失いました。`,
+        ];
 
-        setSaveData(nextSave);
-        setLiveCombatModal(null);
-        setDicePopup(null);
-        setActiveQuest(null);
-        setBattleReport({
-          missionTitle: mission.title,
-          allWon: false,
-          combats: updatedCombats,
-          narrativeText: buildFallbackBattleNarrative(nextSave, mission.title, updatedCombats, false),
-          isWritingNarrative: false,
-          summaryNotes: [
-            `任務失敗……全滅により道中の戦利品をすべて失いました。`,
-            `治療費と救助費用として所持金の半分（${formatYen(lostYen)}）を失いました。`,
+        return {
+          kind: 'defeat',
+          nextSave,
+          nextActiveQuest: null,
+          battleReport: {
+            missionTitle: mission.title,
+            allWon: false,
+            combats: updatedCombats,
+            narrativeText: buildFallbackBattleNarrative(nextSave, mission.title, updatedCombats, false),
+            isWritingNarrative: false,
+            summaryNotes: defeatNotes,
+          },
+          popups: [
+            { title: '任務失敗……', bullets: defeatNotes, withScene: true },
+            ...(endedEscort
+              ? [{ title: '同行期間終了', bullets: [`${endedEscort.name}との1回の同行が終了し、街で別れました`] }]
+              : []),
           ],
-        });
-        if (endedEscort) {
-          enqueuePopups([
-            {
-              title: '同行期間終了',
-              bullets: [`${endedEscort.name}との1回の同行が終了し、街で別れました`],
-              dialogues: [
-                {
-                  speaker: endedEscort.name,
-                  text: `「無事で戻れて何よりだよ、${nextSave.profile.name}……。今回の同行はここまでだけど、傷が癒えたらまた声をかけてくれ。」`,
-                },
-              ],
-            },
-          ]);
-        }
-        return;
+          sceneSpec: buildCompleteSceneSpec(
+            saveData,
+            mission,
+            'defeat',
+            [
+              `「${sim.enemyName}」との戦いでパーティは全滅し、救助されて街へ運ばれた`,
+              `依頼は失敗。治療費と救助費用で所持金の半分（${formatYen(lostYen)}）と、道中の戦利品をすべて失った`,
+              ...(endedEscort ? [`${endedEscort.name}との1回限りの同行はここで終わる`] : []),
+            ],
+            [],
+            memo
+          ),
+        };
       }
 
       if (sim.outcome === 'retreat') {
@@ -3488,38 +3974,45 @@ export default function App() {
 
         const endedEscort = nextSave.escortCompanion;
         nextSave.escortCompanion = null;
+        const retreatNotes = [
+          `戦略撤退によりパーティは生還しました（依頼報酬は未達成のため獲得なし）。`,
+          ...(updatedYen > 0 ? [`道中で見つけた臨時収入 ${formatYen(updatedYen)} を持ち帰りました。`] : []),
+          ...(updatedLoots.length > 0 ? [`道中で発見した戦利品 ${updatedLoots.map((l) => l.name).join('・')} を持ち帰りました。`] : []),
+        ];
 
-        setSaveData(nextSave);
-        setLiveCombatModal(null);
-        setDicePopup(null);
-        setActiveQuest(null);
-        setBattleReport({
-          missionTitle: mission.title,
-          allWon: false,
-          combats: updatedCombats,
-          narrativeText: buildFallbackBattleNarrative(nextSave, mission.title, updatedCombats, false),
-          isWritingNarrative: false,
-          summaryNotes: [
-            `戦略撤退によりパーティは生還しました（依頼報酬は未達成のため獲得なし）。`,
-            ...(updatedYen > 0 ? [`道中で見つけた臨時収入 ${formatYen(updatedYen)} を持ち帰りました。`] : []),
-            ...(updatedLoots.length > 0 ? [`道中で発見した戦利品 ${updatedLoots.map((l) => l.name).join('・')} を持ち帰りました。`] : []),
+        return {
+          kind: 'retreat',
+          nextSave,
+          nextActiveQuest: null,
+          battleReport: {
+            missionTitle: mission.title,
+            allWon: false,
+            combats: updatedCombats,
+            narrativeText: buildFallbackBattleNarrative(nextSave, mission.title, updatedCombats, false),
+            isWritingNarrative: false,
+            summaryNotes: retreatNotes,
+          },
+          popups: [
+            { title: '戦略撤退・帰還', bullets: retreatNotes, withScene: true },
+            ...(endedEscort
+              ? [{ title: '同行期間終了', bullets: [`${endedEscort.name}との1回の同行が終了し、街で別れました`] }]
+              : []),
           ],
-        });
-        if (endedEscort) {
-          enqueuePopups([
-            {
-              title: '同行期間終了',
-              bullets: [`${endedEscort.name}との1回の同行が終了し、街で別れました`],
-              dialogues: [
-                {
-                  speaker: endedEscort.name,
-                  text: `「引き際の見極めも大事だね、${nextSave.profile.name}。約束の1回の同行はここまでだ、また何かあればいつでも誘ってくれよ！」`,
-                },
-              ],
-            },
-          ]);
-        }
-        return;
+          sceneSpec: buildCompleteSceneSpec(
+            saveData,
+            mission,
+            'retreat',
+            [
+              `「${sim.enemyName}」との戦いで劣勢となり、戦略撤退して全員生還した`,
+              '依頼は未達成のため報酬はない',
+              ...(updatedYen > 0 ? [`道中で見つけた臨時収入 ${formatYen(updatedYen)} は持ち帰った`] : []),
+              ...(updatedLoots.length > 0 ? [`道中の戦利品（${updatedLoots.map((l) => l.name).join('・')}）は持ち帰った`] : []),
+              ...(endedEscort ? [`${endedEscort.name}との1回限りの同行はここで終わる`] : []),
+            ],
+            [],
+            memo
+          ),
+        };
       }
 
       if (Math.random() < (isBoss ? 0.9 : 0.7)) {
@@ -3533,18 +4026,21 @@ export default function App() {
 
     const nextStepIdx = activeQuest.currentStepIndex + 1;
     if (nextStepIdx < mission.steps.length) {
-      setSaveData(nextSave);
-      setLiveCombatModal(null);
-      setDicePopup(null);
-      setActiveQuest({
-        ...activeQuest,
-        currentStepIndex: nextStepIdx,
-        combats: updatedCombats,
-        pendingLoots: updatedLoots,
-        pendingEquips: updatedEquips,
-        pendingYen: updatedYen,
-      });
-      return;
+      return {
+        kind: 'next',
+        nextSave,
+        nextActiveQuest: {
+          ...activeQuest,
+          currentStepIndex: nextStepIdx,
+          combats: updatedCombats,
+          pendingLoots: updatedLoots,
+          pendingEquips: updatedEquips,
+          pendingYen: updatedYen,
+        },
+        battleReport: null,
+        popups: [],
+        sceneSpec: null,
+      };
     }
 
     // ==================== 全行程完了・依頼達成処理 ====================
@@ -3570,25 +4066,20 @@ export default function App() {
       ...updatedLoots.map((l) => `戦利品「${l.name}」を獲得`),
       ...updatedEquips.map((eq) => `【装備入手】「${eq.name}」を獲得`),
     ];
-    const clearDialogues = [
-      {
-        speaker: mission.clientName || '依頼人',
-        text: `「見事な仕事ぶりでした、${nextSave.profile.name}殿！ 約束の報奨金をお受け取りください。心から感謝いたします！」`,
-      },
+    // 完了場面の会話に渡す事実（AIはここにない数値・アイテムを作らない）
+    const clearFacts = [
+      `依頼「${mission.title}」の全${mission.steps.length}行程を踏破し、標的「${mission.enemyName || '標的'}」を打ち倒した`,
+      `依頼人から報奨金 ${formatYen(mission.rewardYen)} を受け取る（道中の発見と合わせて計 ${formatYen(totalYenGain)}）`,
+      ...(updatedLoots.length > 0 ? [`持ち帰った戦利品：${updatedLoots.map((l) => l.name).join('・')}`] : []),
+      ...(updatedEquips.length > 0 ? [`手に入れた装備：${updatedEquips.map((eq) => eq.name).join('・')}`] : []),
     ];
-    if (nextSave.party.length > 0) {
-      const speakerAlly = pickRandom(nextSave.party);
-      clearDialogues.push({
-        speaker: speakerAlly.name,
-        text: buildCompanionReactionLine(speakerAlly, 'quest_clear', { playerName: nextSave.profile.name }),
-      });
-    }
+    const clearExtraCast = [];
 
     const popupsToShow = [
       {
         title: mission.isPersonalMission ? '特命ミッション達成！' : '依頼達成！',
         bullets: clearBullets,
-        dialogues: clearDialogues,
+        withScene: true,
       },
     ];
     const summaryNotes = [...clearBullets];
@@ -3604,19 +4095,8 @@ export default function App() {
         const gmMeta = GUILD_META[guildId];
         const rankBullets = [`${gmMeta.name}ランクが「${newRankLabel}」へ昇進！`];
         summaryNotes.push(...rankBullets);
-        popupsToShow.push({
-          title: 'ランクアップ！',
-          bullets: rankBullets,
-          dialogues: [
-            {
-              speaker: gmMeta.master.name,
-              text: buildGuildMasterLine(guildId, 'rankup', {
-                playerName: nextSave.profile.name,
-                rankLabel: newRankLabel,
-              }),
-            },
-          ],
-        });
+        clearFacts.push(`この功績で主人公の${gmMeta.name}ランクが「${newRankLabel}」へ昇進する（ギルド長から告げられる）`);
+        popupsToShow.push({ title: 'ランクアップ！', bullets: rankBullets });
       }
     }
 
@@ -3660,16 +4140,8 @@ export default function App() {
       }
 
       summaryNotes.push(...lvBullets);
-      popupsToShow.push({
-        title: 'レベルアップ！',
-        bullets: lvBullets,
-        dialogues: [
-          {
-            speaker: nextSave.profile.name,
-            text: `「これまでの経験が身体に馴染んでいく……！ まだ先へ進める手応えがあるな。」`,
-          },
-        ],
-      });
+      clearFacts.push(`${nextSave.profile.name}は経験を積み Lv.${nextSave.status.level} に成長した`);
+      popupsToShow.push({ title: 'レベルアップ！', bullets: lvBullets });
     }
 
     nextSave.party.forEach((ally) => {
@@ -3692,16 +4164,8 @@ export default function App() {
 
         const allyLvBullets = [`${ally.name}が Lv.${ally.level} に成長！`];
         summaryNotes.push(...allyLvBullets);
-        popupsToShow.push({
-          title: 'レベルアップ！',
-          bullets: allyLvBullets,
-          dialogues: [
-            {
-              speaker: ally.name,
-              text: buildCompanionReactionLine(ally, 'levelup', { playerName: nextSave.profile.name }),
-            },
-          ],
-        });
+        clearFacts.push(`${ally.name}も Lv.${ally.level} に成長した`);
+        popupsToShow.push({ title: 'レベルアップ！', bullets: allyLvBullets });
       }
     });
 
@@ -3734,16 +4198,11 @@ export default function App() {
             : `${contributedNpc.name}への「1回同行依頼」が解放`,
         ];
         summaryNotes.push(...unlockBullets);
-        popupsToShow.push({
-          title: '覚悟完了・勧誘＆同行解放！',
-          bullets: unlockBullets,
-          dialogues: [
-            {
-              speaker: contributedNpc.name,
-              text: `「……ありがとう、${nextSave.profile.name}。${contributedNpc.firstPerson}の人生の目的である『${goalSnippet}…』にここまで本気で力を貸してくれるなんてな。もう迷いはない——あんたになら、${contributedNpc.firstPerson}の身を預ける覚悟が固まったよ！」`,
-            },
-          ],
-        });
+        clearFacts.push(
+          `${contributedNpc.name}の人生の目的「${goalSnippet}…」に大きく貢献した。${contributedNpc.name}は主人公に身を預ける覚悟を固め、深く感謝している`
+        );
+        clearExtraCast.push(castFromMember(contributedNpc, '特命の依頼人'));
+        popupsToShow.push({ title: '覚悟完了・勧誘＆同行解放！', bullets: unlockBullets });
       }
     }
 
@@ -3766,13 +4225,8 @@ export default function App() {
           `${finishedEscort.name}との1回のミッション同行が完了し、街で別れました`,
           `${finishedEscort.name}の好感度 +12 / 信頼度 +10（何度でも再同行を依頼可能）`,
         ],
-        dialogues: [
-          {
-            speaker: finishedEscort.name,
-            text: `「いやあ、いい旅だったよ${nextSave.profile.name}！ 約束通り今回の1回の同行はここまでにして、${finishedEscort.firstPerson}は自分の持ち場に戻るね。また一緒に歩きたくなったら、いつでも声をかけてくれ！」`,
-          },
-        ],
       });
+      clearFacts.push(`${finishedEscort.name}との1回限りの同行はここで終わり、別れの挨拶を交わす`);
     }
 
     nextSave.worldState.dailyLogs.push(`依頼「${mission.title}」を達成し、報奨金 ${formatYen(totalYenGain)} を得た。`);
@@ -3791,19 +4245,35 @@ export default function App() {
       );
     }
 
-    setSaveData(nextSave);
+    return {
+      kind: 'clear',
+      nextSave,
+      nextActiveQuest: null,
+      battleReport: {
+        missionTitle: mission.title,
+        allWon: true,
+        combats: updatedCombats,
+        narrativeText: buildFallbackBattleNarrative(nextSave, mission.title, updatedCombats, true),
+        isWritingNarrative: false,
+        summaryNotes,
+      },
+      popups: popupsToShow,
+      // 同行者・パーティ構成は依頼中の状態（saveData）で会話させる
+      sceneSpec: buildCompleteSceneSpec(saveData, mission, 'clear', clearFacts, clearExtraCast, memo),
+    };
+  };
+
+  // 計算済みの結果を画面に反映する。sceneId は完了場面の会話（先行生成済み）
+  const applyStepResolution = (res, sceneId) => {
+    if (!res) return;
+    setSaveData(res.nextSave);
     setLiveCombatModal(null);
     setDicePopup(null);
-    setActiveQuest(null);
-    setBattleReport({
-      missionTitle: mission.title,
-      allWon: true,
-      combats: updatedCombats,
-      narrativeText: buildFallbackBattleNarrative(nextSave, mission.title, updatedCombats, true),
-      isWritingNarrative: false,
-      summaryNotes,
-    });
-    enqueuePopups(popupsToShow);
+    setActiveQuest(res.nextActiveQuest);
+    if (res.battleReport) setBattleReport(res.battleReport);
+    if (res.popups.length > 0) {
+      enqueuePopups(res.popups.map(({ withScene, ...p }) => (withScene && sceneId ? { ...p, sceneId } : p)));
+    }
   };
 
   const handleConfirmStepOutcome = () => {
@@ -3827,17 +4297,25 @@ export default function App() {
           };
 
       const sim = simulatePartyCombat(saveData, eSpec, isBoss);
+      // 結果をこの時点で確定し、依頼の決着がつく場合は完了場面の会話を戦闘チャット再生中に先行生成する
+      const resolution = computeStepResolution(sim, { isBoss, foundLoot: null, foundYen: 0 });
+      const sceneId = resolution.sceneSpec ? startScene(resolution.sceneSpec) : null;
       setDicePopup(null);
       setCombatVisibleCount(1);
       setLiveCombatModal({
         stepName: dicePopup.step.name,
         isBoss,
         sim,
+        resolution,
+        sceneId,
       });
       return;
     }
 
-    finalizeStepWithOptionalCombat(null);
+    applyStepResolution(
+      computeStepResolution(null, { isBoss: false, foundLoot: dicePopup.foundLoot, foundYen: dicePopup.foundYen }),
+      null
+    );
   };
 
   // ==========================================================================
@@ -4071,27 +4549,8 @@ export default function App() {
     setBattleReport(null);
 
     const gmMeta = GUILD_META[mission.guildId] || GUILD_META.subjugation;
-    const dialogues = [
-      {
-        speaker: gmMeta.master.name,
-        text: buildGuildMasterLine(mission.guildId, 'accept', {
-          playerName: saveData.profile.name,
-          missionTitle,
-        }),
-      },
-    ];
-    if (saveData.escortCompanion) {
-      dialogues.push({
-        speaker: saveData.escortCompanion.name,
-        text: `「この1回の依頼、${saveData.escortCompanion.firstPerson}も後ろからしっかり同行させてもらうよ！ 何か知見が役立ちそうなら声をかけるからね。」`,
-      });
-    } else if (saveData.party.length > 0) {
-      const speakerAlly = pickRandom(saveData.party);
-      dialogues.push({
-        speaker: speakerAlly.name,
-        text: buildCompanionReactionLine(speakerAlly, 'quest_accept', { playerName: saveData.profile.name }),
-      });
-    }
+    questSceneMemoRef.current = [];
+    const sceneId = startScene(buildAcceptSceneSpec(saveData, { ...mission, title: missionTitle }, steps));
 
     enqueuePopups([
       {
@@ -4101,113 +4560,11 @@ export default function App() {
           `依頼人：${mission.clientName || 'ギルド斡旋'}（全${steps.length}行程）`,
           ...(saveData.escortCompanion ? [`同行者「${saveData.escortCompanion.name}」が非戦闘で同行中`] : []),
         ],
-        dialogues,
+        sceneId,
       },
     ]);
   };
 
-  const buildStepInteractionDialogue = (step, helperUnit, outcomeType, discoveredLoot, discoveredYen) => {
-    const pName = saveData.profile.name;
-    const pFirst = saveData.profile.firstPerson || (saveData.profile.gender === 'male' ? '俺' : '私');
-    const statLabel = STAT_META[step.checkStat]?.label || '能力';
-    const related = step.relatedPerson || '同行の案内人';
-    const escort = saveData.escortCompanion;
-    const otherAlly = saveData.party.find((m) => m.id !== helperUnit.id);
-    const lines = [];
-
-    if (outcomeType === 'treasure') {
-      lines.push({
-        speaker: helperUnit.name,
-        roleTag: helperUnit.isPlayer ? '主人公' : ROLE_META[helperUnit.combatRole]?.label || '仲間',
-        text: `「待ってくれ、あそこに不自然な影がある……${helperUnit.firstPerson}の${statLabel}で気づけてよかった。何か埋まっているぞ！」`,
-      });
-      if (escort) {
-        lines.push({
-          speaker: escort.name,
-          roleTag: '同行者（非戦闘）',
-          text: `「おっ、${escort.firstPerson}の専門知識から見てもこれは掘り出し物だ！ ${discoveredLoot ? `『${discoveredLoot.name}』` : `${formatYen(discoveredYen)}相当の金貨袋`}じゃないか！」`,
-        });
-      } else if (otherAlly) {
-        lines.push({
-          speaker: otherAlly.name,
-          roleTag: ROLE_META[otherAlly.combatRole]?.label || '仲間',
-          text: `「さすがだな、${helperUnit.name}！ ${discoveredLoot ? `『${discoveredLoot.name}』` : `${formatYen(discoveredYen)}相当の金貨袋`}じゃないか。これは大きな収穫だ！」`,
-        });
-      } else {
-        lines.push({
-          speaker: related,
-          roleTag: '現地の関係者',
-          text: `「おおっ、こんな場所に隠されていたとは……！ 貴殿の目利きには驚かされますな。」`,
-        });
-      }
-    } else if (outcomeType === 'smooth') {
-      lines.push({
-        speaker: helperUnit.name,
-        roleTag: helperUnit.isPlayer ? '主人公' : ROLE_META[helperUnit.combatRole]?.label || '仲間',
-        text: `「よし、この先の仕掛けと死角は見切った。${helperUnit.firstPerson}に続いてくれ、無駄な消耗を避けて抜けられる！」`,
-      });
-      lines.push({
-        speaker: escort ? escort.name : otherAlly ? otherAlly.name : related,
-        roleTag: escort ? '同行者（非戦闘）' : otherAlly ? ROLE_META[otherAlly.combatRole]?.label || '仲間' : '現地の関係者',
-        text: escort
-          ? `「素晴らしい手際だね、${pName}！ 同行させてもらった甲斐があるよ、この調子で先へ進もう。」`
-          : otherAlly
-          ? `「見事な判断だ！ おかげで息を整える余裕もできた。この調子で先へ進もう、${pName}！」`
-          : `「実に見事な手際です。これなら予定より早く目的地へ辿り着けそうですな！」`,
-      });
-    } else if (outcomeType === 'combat_boss') {
-      lines.push({
-        speaker: related,
-        roleTag: '標的・主敵',
-        text: `「グオオオッ……！ ここまで踏み込んでくるとは愚かな人間どもめ、生きて帰すと思うな！」`,
-      });
-      lines.push({
-        speaker: helperUnit.name,
-        roleTag: helperUnit.isPlayer ? '主人公' : ROLE_META[helperUnit.combatRole]?.label || '仲間',
-        text: `「いよいよ大詰めだ！ ${helperUnit.firstPerson}が${statLabel}を活かして突破口を開く、みんな隊列を崩すな！」`,
-      });
-      if (escort) {
-        lines.push({
-          speaker: escort.name,
-          roleTag: '同行者（非戦闘）',
-          text: `「${escort.firstPerson}は戦えないから後ろの物陰に下がっているよ！ 絶対に無事で勝ってくれ、${pName}！」`,
-        });
-      } else if (otherAlly) {
-        lines.push({
-          speaker: otherAlly.name,
-          roleTag: ROLE_META[otherAlly.combatRole]?.label || '仲間',
-          text: `「いつでもいけるよ！ 背中を預けてくれ、${pName}！」`,
-        });
-      }
-    } else if (outcomeType === 'ambush') {
-      lines.push({
-        speaker: helperUnit.name,
-        roleTag: helperUnit.isPlayer ? '主人公' : ROLE_META[helperUnit.combatRole]?.label || '仲間',
-        text: `「くっ、伏兵か……！ ${helperUnit.firstPerson}の${statLabel}で直撃は逸らしたが、連中すでに包囲を固めている！」`,
-      });
-      lines.push({
-        speaker: escort ? escort.name : otherAlly ? otherAlly.name : pName,
-        roleTag: escort ? '同行者（非戦闘）' : otherAlly ? ROLE_META[otherAlly.combatRole]?.label || '仲間' : '主人公',
-        text: escort
-          ? `「うわっ、伏兵だ！ ${escort.firstPerson}は邪魔にならないよう後ろに隠れるから、頼んだぞ！」`
-          : otherAlly
-          ? `「慌てるな、傷は浅い！ 態勢を立て直して迎え撃つぞ！」`
-          : `「${pFirst}が前線を支える！ 落ち着いて一体ずつ仕留めるぞ！」`,
-      });
-    } else {
-      lines.push({
-        speaker: related,
-        roleTag: '現地の関係者',
-        text: `「気をつけてください！ 前方の物陰から敵の気配が近づいています！」`,
-      });
-      lines.push({
-        speaker: helperUnit.name,
-        roleTag: helperUnit.isPlayer ? '主人公' : ROLE_META[helperUnit.combatRole]?.label || '仲間',
-        text: `「数はそう多くない。${helperUnit.firstPerson}が前衛と呼吸を合わせて片付ける！」`,
-      });
-    }
-    return lines;
-  };
 
   const handleRollStepDice = () => {
     if (!saveData || !activeQuest) return;
@@ -4274,7 +4631,15 @@ export default function App() {
       summaryText = '死角からの奇襲を受け、包囲された状態で戦闘が始まった！';
     }
 
-    const lines = buildStepInteractionDialogue(step, bestHelper, outcomeType, foundLoot, foundYen);
+    const sceneId = startScene(
+      buildStepSceneSpec(
+        saveData,
+        activeQuest.mission,
+        step,
+        { bestHelper, die1, die2, statBonus, totalRoll, outcomeType, titleLabel, summaryText, foundLoot, foundYen },
+        questSceneMemoRef.current
+      )
+    );
 
     setDicePopup({
       step,
@@ -4290,7 +4655,7 @@ export default function App() {
       foundYen,
       needsCombat: outcomeType === 'combat' || outcomeType === 'combat_boss' || outcomeType === 'ambush',
       combatResult: null,
-      dialogues: lines,
+      sceneId,
     });
   };
 
@@ -4374,6 +4739,24 @@ ${combatsText}
     setDicePopup(null);
     setActiveQuest(null);
 
+    const sceneId = startScene(
+      buildCompleteSceneSpec(
+        saveData,
+        { ...activeQuest.mission, guildId: gmId, title: resolvedTitle },
+        'abandon',
+        [
+          `第${activeQuest.currentStepIndex + 1}行程の手前で依頼を中断し、自らの判断で街へ引き返した`,
+          '依頼は未達成のため報酬はない',
+          ...(activeQuest.pendingYen > 0 ? [`道中で確保した臨時資金 ${formatYen(activeQuest.pendingYen)} は持ち帰った`] : []),
+          ...(activeQuest.pendingLoots.length > 0
+            ? [`道中の戦利品（${activeQuest.pendingLoots.map((l) => l.name).join('・')}）は持ち帰った`]
+            : []),
+          ...(endedEscort ? [`${endedEscort.name}との1回限りの同行はここで終わる`] : []),
+        ],
+        [],
+        questSceneMemoRef.current
+      )
+    );
     const popups = [
       {
         title: '途中撤退・帰還',
@@ -4384,24 +4767,13 @@ ${combatsText}
             ? [`確保した戦利品「${activeQuest.pendingLoots.map((l) => l.name).join('・')}」を持ち帰り`]
             : []),
         ],
-        dialogues: [
-          {
-            speaker: GUILD_META[gmId].master.name,
-            text: buildGuildMasterLine(gmId, 'retreat', { playerName: saveData.profile.name }),
-          },
-        ],
+        sceneId,
       },
     ];
     if (endedEscort) {
       popups.push({
         title: '同行期間終了',
         bullets: [`${endedEscort.name}との1回の同行が終了し、街で別れました`],
-        dialogues: [
-          {
-            speaker: endedEscort.name,
-            text: `「無事で戻れてよかったよ。今回の同行はここまでだね、また次の機会に声をかけてくれ！」`,
-          },
-        ],
       });
     }
     enqueuePopups(popups);
@@ -4653,6 +5025,7 @@ ${combatsText}
     const finishedDay = nextSave.worldState.day;
     nextSave.worldState.day += 1;
     nextSave.worldState.missionsToday = 0;
+    nextSave.worldState.weather = rollDailyWeather();
     nextSave.worldState.talksToday = 0;
     nextSave.worldState.activeDailyBuff = spot.buffType === 'none' ? null : spot.buffType;
 
@@ -5038,6 +5411,9 @@ ${combatsText}
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0 flex items-center gap-1.5 text-[10px]">
               <span className="font-extrabold text-amber-300 shrink-0">{worldState.day}日目</span>
+              <span className="text-slate-400 shrink-0">
+                {getTimeOfDay(worldState.missionsToday || 0)}・{worldState.weather?.label || '薄曇り'}
+              </span>
               <span className="text-slate-600">|</span>
               <span className="text-slate-300 font-bold truncate">{reputation.epithet.current}</span>
             </div>
@@ -7555,7 +7931,7 @@ ${combatsText}
                 ) : (
                   <button
                     type="button"
-                    onClick={() => finalizeStepWithOptionalCombat(liveCombatModal.sim)}
+                    onClick={() => applyStepResolution(liveCombatModal.resolution, liveCombatModal.sceneId)}
                     className={`w-full py-2.5 rounded-xl font-extrabold text-xs shadow-lg transition ${
                       liveCombatModal.sim.outcome === 'victory'
                         ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
@@ -7593,25 +7969,14 @@ ${combatsText}
               <p className="text-slate-300 leading-relaxed">{dicePopup.summaryText}</p>
             </div>
 
-            <div className="space-y-2 max-h-48 overflow-y-auto">
-              {(dicePopup.dialogues || []).map((d, i) => (
-                <div key={`dl_${i}`} className="bg-slate-950/90 border border-slate-800 rounded-xl p-2.5 text-xs">
-                  <div className="flex items-center gap-1.5 text-[10px] mb-1">
-                    <span className="font-extrabold text-amber-300">{d.speaker}</span>
-                    {d.roleTag && <span className="text-slate-500">({d.roleTag})</span>}
-                  </div>
-                  <p className="text-slate-200 leading-relaxed">{d.text}</p>
-                </div>
-              ))}
-            </div>
+            <SceneDialogue key={dicePopup.sceneId} scene={sceneMap[dicePopup.sceneId]} />
 
-            <button
-              type="button"
+            <SceneGatedButton
+              scene={sceneMap[dicePopup.sceneId]}
               onClick={handleConfirmStepOutcome}
+              label={dicePopup.needsCombat ? '戦闘を開始する' : '次の行程へ進む'}
               className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs shadow-lg"
-            >
-              {dicePopup.needsCombat ? '戦闘を開始する' : '次の行程へ進む'}
-            </button>
+            />
           </div>
         </div>
       )}
@@ -7634,6 +7999,8 @@ ${combatsText}
               </ul>
             )}
 
+            {currentPopup.sceneId && <SceneDialogue key={currentPopup.sceneId} scene={sceneMap[currentPopup.sceneId]} />}
+
             {Array.isArray(currentPopup.dialogues) && currentPopup.dialogues.length > 0 && (
               <div className="space-y-2 max-h-48 overflow-y-auto">
                 {currentPopup.dialogues.map((d, idx) => (
@@ -7645,13 +8012,12 @@ ${combatsText}
               </div>
             )}
 
-            <button
-              type="button"
+            <SceneGatedButton
+              scene={currentPopup.sceneId ? sceneMap[currentPopup.sceneId] : null}
               onClick={() => setPopupQueue((prev) => prev.slice(1))}
+              label="確認して閉じる"
               className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs shadow"
-            >
-              確認して閉じる
-            </button>
+            />
           </div>
         </div>
       )}
