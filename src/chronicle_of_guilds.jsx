@@ -1,0 +1,7507 @@
+import React, { useState, useEffect, useRef } from 'react';
+
+// ============================================================================
+// 1. マスターデータ・世界観定義（中世ヨーロッパ風ファンタジー・日本円基準）
+// ============================================================================
+const SAVE_KEY = 'chronicle_of_guilds_v4_save';
+const BACKUP_KEYS = [
+  'chronicle_of_guilds_v4_bak1',
+  'chronicle_of_guilds_v4_bak2',
+  'chronicle_of_guilds_v4_bak3',
+  'chronicle_of_guilds_v4_bak4',
+];
+
+const RANK_LABELS = [
+  'G3', 'G2', 'G1',
+  'F3', 'F2', 'F1',
+  'E3', 'E2', 'E1',
+  'D3', 'D2', 'D1',
+  'C3', 'C2', 'C1',
+  'B3', 'B2', 'B1',
+  'A3', 'A2', 'A1',
+  'S3', 'S2', 'S1',
+  'SS3', 'SS2', 'SSS',
+];
+
+const STAT_META = {
+  str: { key: 'str', label: '筋力', short: '筋' },
+  vit: { key: 'vit', label: '耐久', short: '耐' },
+  agi: { key: 'agi', label: '敏捷', short: '敏' },
+  int: { key: 'int', label: '知力', short: '知' },
+  mnd: { key: 'mnd', label: '精神', short: '精' },
+  luk: { key: 'luk', label: '幸運', short: '運' },
+};
+
+const GUILD_META = {
+  subjugation: {
+    id: 'subjugation',
+    name: '討伐・開拓ギルド',
+    short: '討伐',
+    color: 'text-rose-300',
+    desc: '魔獣の駆除・街道防衛・危険領域の開拓を担う武人の組合',
+    master: {
+      name: 'ギルド長バルザック',
+      title: '元王宮重装騎士隊長',
+      greeting: '剣の錆になりたくなければ、自分の技量と引き際を弁えることだ。',
+    },
+  },
+  exploration: {
+    id: 'exploration',
+    name: '調査・遺跡ギルド',
+    short: '調査',
+    color: 'text-sky-300',
+    desc: '古代遺跡の踏破・魔導異変の解明・未踏地の測量を行う組合',
+    master: {
+      name: 'ギルド長セシリア',
+      title: '王立古文書館・名誉調査官',
+      greeting: '古王国の遺物は知識ある者には宝を、無謀な者には呪いをもたらします。',
+    },
+  },
+  commerce: {
+    id: 'commerce',
+    name: '流通・調達ギルド',
+    short: '流通',
+    color: 'text-amber-300',
+    desc: '希少素材の調達・隊商護衛・交易路の維持を司る商人の組合',
+    master: {
+      name: 'ギルド長ロレンツォ',
+      title: '城塞都市商業組合・筆頭会頭',
+      greeting: '約束の期日と荷を守り抜く者には、それに見合うだけの金貨で報いよう。',
+    },
+  },
+  mediation: {
+    id: 'mediation',
+    name: '調停・裏社会ギルド',
+    short: '調停',
+    color: 'text-purple-300',
+    desc: '貴族間の密書運搬・紛争仲裁・裏路地の揉め事処理を請け負う組合',
+    master: {
+      name: 'ギルド長ノワール',
+      title: '影の調停人・情報網の主',
+      greeting: '表沙汰にできない仕事ほど、口の堅さと冷静な判断が値を決めるのさ。',
+    },
+  },
+};
+
+const ROLE_META = {
+  tank: {
+    id: 'tank',
+    label: '重装盾兵',
+    defaultFormation: 'front',
+    weights: { str: 1.15, vit: 1.45, agi: 0.75, int: 0.7, mnd: 1.05, luk: 0.9 },
+  },
+  striker: {
+    id: 'striker',
+    label: '遊撃剣士',
+    defaultFormation: 'front',
+    weights: { str: 1.35, vit: 0.95, agi: 1.25, int: 0.75, mnd: 0.85, luk: 1.05 },
+  },
+  scout: {
+    id: 'scout',
+    label: '斥候弓手',
+    defaultFormation: 'middle',
+    weights: { str: 0.95, vit: 0.85, agi: 1.4, int: 0.9, mnd: 0.9, luk: 1.25 },
+  },
+  caster: {
+    id: 'caster',
+    label: '魔導士',
+    defaultFormation: 'back',
+    weights: { str: 0.65, vit: 0.75, agi: 0.95, int: 1.5, mnd: 1.25, luk: 0.95 },
+  },
+  healer: {
+    id: 'healer',
+    label: '治癒神官',
+    defaultFormation: 'back',
+    weights: { str: 0.7, vit: 0.9, agi: 0.9, int: 1.15, mnd: 1.45, luk: 1.0 },
+  },
+};
+
+const FORMATION_META = {
+  front: {
+    id: 'front',
+    label: '前列',
+    hateWeight: 2.4,
+    meleeMult: 1.2,
+    rangedMult: 0.85,
+    coverBonus: 0.15,
+    comboBonus: 0.05,
+    evadeBonus: 0,
+    desc: '狙われやすい（ヘイト2.4倍）・近接威力+20%・「庇う」発動率+15%',
+  },
+  middle: {
+    id: 'middle',
+    label: '中列',
+    hateWeight: 1.0,
+    meleeMult: 1.0,
+    rangedMult: 1.0,
+    coverBonus: 0.05,
+    comboBonus: 0.15,
+    evadeBonus: 10,
+    desc: '標準ヘイト・連携追撃率+15%・回避率+10%',
+  },
+  back: {
+    id: 'back',
+    label: '後列',
+    hateWeight: 0.4,
+    meleeMult: 0.75,
+    rangedMult: 1.2,
+    coverBonus: 0,
+    comboBonus: 0.08,
+    evadeBonus: 5,
+    desc: '狙われにくい（ヘイト0.4倍）・魔法/遠隔威力+20%・近接威力-25%',
+  },
+};
+
+const TACTICS_PRIORITY_META = {
+  balanced: { id: 'balanced', label: '臨機応変', desc: '攻守とリソースのバランスを保って戦う' },
+  aggressive: { id: 'aggressive', label: '全力速攻', desc: '消費を惜しまず高威力スキルで短期決戦を狙う' },
+  conserve: { id: 'conserve', label: '資源温存', desc: '連戦に備えてSP/MPを温存し通常攻撃を多用する' },
+  support: { id: 'support', label: '生存・援護重視', desc: '回復と防御を優先し、危険域での撤退判断を早める' },
+};
+
+const UNIT_STANCE_META = {
+  balanced: { id: 'balanced', label: '標準AI', desc: '状況に応じてスキルと通常攻撃を使い分ける' },
+  aggressive: { id: 'aggressive', label: 'スキル積極', desc: 'コストが足りる限り積極的に固有スキルを発動する' },
+  conserve: { id: 'conserve', label: '資源温存', desc: 'SP/MPを50%以上残すように立ち回り通常攻撃を交える' },
+  support: { id: 'support', label: '援護優先', desc: '仲間の負傷に敏感に反応し、回復や庇う行動を優先する' },
+};
+
+const CONDITION_META = {
+  great: { id: 'great', label: '絶好調', badge: 'bg-emerald-950 border-emerald-400/50 text-emerald-200', regenMult: 1.25 },
+  good: { id: 'good', label: '良好', badge: 'bg-sky-950 border-sky-400/40 text-sky-200', regenMult: 1.0 },
+  tired: { id: 'tired', label: '疲労', badge: 'bg-amber-950 border-amber-400/50 text-amber-200', regenMult: 0.75 },
+  exhausted: { id: 'exhausted', label: '衰弱', badge: 'bg-rose-950 border-rose-400/50 text-rose-200', regenMult: 0.5 },
+};
+
+const MOOD_META = {
+  high: { id: 'high', label: '高揚', badge: 'bg-amber-950 border-amber-400/50 text-amber-200', critBonus: 8 },
+  calm: { id: 'calm', label: '平穏', badge: 'bg-slate-900 border-slate-600 text-slate-200', critBonus: 0 },
+  wary: { id: 'wary', label: '警戒', badge: 'bg-indigo-950 border-indigo-400/50 text-indigo-200', critBonus: 3 },
+  gloomy: { id: 'gloomy', label: '憂鬱', badge: 'bg-purple-950 border-purple-400/50 text-purple-200', critBonus: -3 },
+};
+
+const EQUIPMENT_SLOT_META = {
+  weapon: { id: 'weapon', label: '武器' },
+  armor: { id: 'armor', label: '防具' },
+  accessory: { id: 'accessory', label: '装飾品' },
+};
+
+const EQUIPMENT_RARITY_META = {
+  common: { id: 'common', label: '並製', mult: 1.0, badge: 'bg-slate-800 border-slate-600 text-slate-300' },
+  uncommon: { id: 'uncommon', label: '良質', mult: 1.25, badge: 'bg-emerald-950 border-emerald-500/50 text-emerald-200' },
+  rare: { id: 'rare', label: '稀少', mult: 1.55, badge: 'bg-sky-950 border-sky-400/50 text-sky-200' },
+  epic: { id: 'epic', label: '逸品', mult: 1.9, badge: 'bg-purple-950 border-purple-400/50 text-purple-200' },
+  legendary: { id: 'legendary', label: '神話級', mult: 2.35, badge: 'bg-amber-950 border-amber-400/70 text-amber-200' },
+};
+
+// 通常素材（数千円）・レア素材（数万円）・Sレア素材（数十万円）の3段階経済スケール
+const LOOT_MASTER = {
+  iron_ore: { id: 'iron_ore', name: '黒鉄の粗鉱石', category: 'ore', rarity: 'normal', specialtySlot: 'weapon', baseValue: 1800 },
+  mithril_ore: { id: 'mithril_ore', name: '蒼銀ミスリル鉱', category: 'ore', rarity: 'normal', specialtySlot: 'weapon', baseValue: 4800 },
+  beast_fang: { id: 'beast_fang', name: '魔獣の鋭牙', category: 'fang', rarity: 'normal', specialtySlot: 'weapon', baseValue: 2200 },
+  wyvern_claw: { id: 'wyvern_claw', name: '飛竜の黒鉤爪', category: 'fang', rarity: 'normal', specialtySlot: 'weapon', baseValue: 5600 },
+  wolf_pelt: { id: 'wolf_pelt', name: '影狼の厚毛皮', category: 'pelt', rarity: 'normal', specialtySlot: 'armor', baseValue: 1900 },
+  drake_scale: { id: 'drake_scale', name: '地竜の硬鱗', category: 'scale', rarity: 'normal', specialtySlot: 'armor', baseValue: 5200 },
+  herb_moon: { id: 'herb_moon', name: '月光薬草の束', category: 'herb', rarity: 'normal', specialtySlot: 'armor', baseValue: 1600 },
+  silk_thread: { id: 'silk_thread', name: '魔蚕の銀糸束', category: 'armor', rarity: 'normal', specialtySlot: 'armor', baseValue: 3800 },
+  mana_shard: { id: 'mana_shard', name: '魔導結晶の欠片', category: 'relic', rarity: 'normal', specialtySlot: 'accessory', baseValue: 2600 },
+  ancient_coin: { id: 'ancient_coin', name: '古王国の刻印金貨', category: 'relic', rarity: 'normal', specialtySlot: 'accessory', baseValue: 3400 },
+  star_gem: { id: 'star_gem', name: '星詠みの蒼宝玉', category: 'relic', rarity: 'normal', specialtySlot: 'accessory', baseValue: 6400 },
+  // レアドロップ（24,000〜42,000円）
+  rare_wyvern_scale: { id: 'rare_wyvern_scale', name: '【レア】飛竜の逆鱗', category: 'scale', rarity: 'rare', specialtySlot: 'armor', baseValue: 24000 },
+  rare_grimoire_page: { id: 'rare_grimoire_page', name: '【レア】封蝋された古魔導写本', category: 'relic', rarity: 'rare', specialtySlot: 'accessory', baseValue: 35000 },
+  rare_mithril_ingot: { id: 'rare_mithril_ingot', name: '【レア】月光銀の純粋延べ棒', category: 'ore', rarity: 'rare', specialtySlot: 'weapon', baseValue: 42000 },
+  // スーパーレアドロップ（150,000〜240,000円）
+  sr_dragon_heart: { id: 'sr_dragon_heart', name: '【Sレア】古竜の結晶心臓', category: 'ore', rarity: 'super_rare', specialtySlot: 'weapon', baseValue: 150000 },
+  sr_royal_crown: { id: 'sr_royal_crown', name: '【Sレア】失われた王家の宝冠', category: 'relic', rarity: 'super_rare', specialtySlot: 'accessory', baseValue: 240000 },
+};
+
+const NORMAL_LOOT_KEYS = Object.keys(LOOT_MASTER).filter((k) => LOOT_MASTER[k].rarity === 'normal');
+const RARE_LOOT_KEYS = Object.keys(LOOT_MASTER).filter((k) => LOOT_MASTER[k].rarity === 'rare');
+const SUPER_RARE_LOOT_KEYS = Object.keys(LOOT_MASTER).filter((k) => LOOT_MASTER[k].rarity === 'super_rare');
+
+const GIFT_CATALOG = [
+  { id: 'gift_ale', name: '赤獅子亭の麦酒ジョッキ', cost: 800, baseAffection: 10, desc: '香ばしい麦酒。酒好きや戦士の緊張をほぐす。' },
+  { id: 'gift_meat', name: '香草焼きの厚切り干し肉', cost: 1800, baseAffection: 16, desc: '保存の効く上質な肉料理。旅の腹ごしらえに最適。' },
+  { id: 'gift_tea', name: '修道院ブレンドの薬草茶葉', cost: 2500, baseAffection: 20, desc: '心を落ち着かせる香り高い茶葉。知性派や神官に好評。' },
+  { id: 'gift_brooch', name: '銀細工の旅守りブローチ', cost: 6000, baseAffection: 32, desc: '職人が丁寧に彫り上げた小ぶりな銀のブローチ。' },
+];
+
+const STORY_THEMES = {
+  no_story: {
+    id: 'no_story',
+    label: '手記を綴らない',
+    short: '綴らない',
+    desc: '物語を生成せず、ローディングなしで即座に翌朝へ進む',
+  },
+  human_drama: {
+    id: 'human_drama',
+    label: '人々の機微と交流',
+    short: '交流・機微',
+    desc: '仲間や同行者、宿の主人や街の人々との何気ない会話や感情の機微を描く',
+  },
+  daily_life: {
+    id: 'daily_life',
+    label: '冒険者の生活感',
+    short: '生活・日常',
+    desc: '武具の手入れ、湯気の立つスープ、硬貨を数える音など素朴な日常を描く',
+  },
+  reflection: {
+    id: 'reflection',
+    label: '旅路の追憶と志',
+    short: '追憶・内省',
+    desc: '今日一日の戦いや情勢を振り返り、自身の目標や二つ名に思いを馳せる',
+  },
+};
+
+const LODGING_SPOTS = [
+  {
+    id: 'inn_cheap_horse',
+    name: '傾いた木馬亭（安宿大部屋）',
+    cost: 1200,
+    hpRate: 0.65,
+    spRate: 0.8,
+    mpRate: 0.75,
+    buffLabel: 'なし（最低限の寝床と黒パン）',
+    buffType: 'none',
+    desc: '1泊1,200円。騒がしい大部屋だが雨風は凌げる。',
+  },
+  {
+    id: 'inn_red_meat',
+    name: '鉄鍋と赤身肉の宿',
+    cost: 3500,
+    hpRate: 0.9,
+    spRate: 1.15,
+    mpRate: 0.85,
+    buffLabel: '翌日：最大SP+12%・物理威力強化',
+    buffType: 'phys_boost',
+    desc: '1泊3,500円。荒くれ冒険者に人気の肉料理が自慢の酒場宿。',
+  },
+  {
+    id: 'inn_mage_tower',
+    name: '蒼き星見の塔宿',
+    cost: 4500,
+    hpRate: 0.85,
+    spRate: 0.85,
+    mpRate: 1.18,
+    buffLabel: '翌日：最大MP+12%・魔導威力強化',
+    buffType: 'magic_boost',
+    desc: '1泊4,500円。香草の薫る静寂な個室で魔力循環が整う。',
+  },
+  {
+    id: 'inn_luxury_swan',
+    name: '黄金の白鳥亭（高級宿）',
+    cost: 12000,
+    hpRate: 1.0,
+    spRate: 1.15,
+    mpRate: 1.15,
+    minFame: 80,
+    buffLabel: '翌日：全能力+6%・獲得知名度UP',
+    buffType: 'royal_grace',
+    desc: '1泊12,000円（要知名度80）。極上の寝具と料理で心身ともに絶好調へ。',
+  },
+  {
+    id: 'camp_roadside',
+    name: '街道脇の焚き火野営',
+    cost: 500,
+    hpRate: 0.55,
+    spRate: 0.75,
+    mpRate: 0.7,
+    buffLabel: '翌日：探索ダイス判定+1（野戦の勘）',
+    buffType: 'scout_sense',
+    desc: '薪代500円。夜風にあたりながら火を囲む標準的な野営。',
+  },
+  {
+    id: 'camp_stealth',
+    name: '岩陰の無灯火警戒野営',
+    cost: 0,
+    hpRate: 0.35,
+    spRate: 0.65,
+    mpRate: 0.6,
+    buffLabel: '翌日：会心率+12%（研ぎ澄まされた警戒心）',
+    buffType: 'ambush_edge',
+    desc: '費用0円。火を焚かず一睡もせず周囲を警戒する過酷な野営。',
+  },
+];
+
+// 全キャラクター（主人公・酒場候補・街の店主）用の豊富な「専門/コネ」マスタープール
+const SPECIALTY_CONNECTIONS_POOL = [
+  '【武器鑑定・鍛冶組合顔役】刃物の産地と鍛造癖を瞬時に見抜き、職人の親方衆に顔が利く',
+  '【裏路地の闇質屋ルート】表の市場に出回らない訳あり品の流通経路と情報屋に独自の伝手を持つ',
+  '【王立図書館の司書見習い歴】禁書庫の目録と古王国の紋章学に精通しており、学芸員に友人が多い',
+  '【港町の密輸船長との貸し借り】海運ギルドの荒くれ船乗りたちに命を救った恩があり、船便の手配が得意',
+  '【辺境修道院の薬草調合術】野草の毒抜きと応急軟膏の調合に長け、各地の施療院に顔が利く',
+  '【貴族サロンのお茶会常連】意外にも上流階級の夫人たちの噂話ネットワークに精通している',
+  '【炭鉱夫組合の酒飲み仲間】坑道や地下遺跡の地盤・落盤の兆候を読む勘と、鉱山技師の人脈を持つ',
+  '【旅芸人一座の元裏方】変装・声帯模写と各地の宿場町の裏事情に詳しく、芸人仲間の情報網がある',
+  '【王都税関の元下級書記】通行手形の書式や関税の抜け道に精通し、役人たちの弱みを握っている',
+  '【野良犬・使役獣の調教師】獣の威嚇行動と縄張り意識を熟知し、魔獣使いの隠者と交流がある',
+  '【賭博場のイカサマ見破り師】確率計算と相手の視線の動きを読む観察眼に長け、裏社会の胴元と顔馴染み',
+  '【廃墟マニア・鍵開け師】古い錠前や機械仕掛けの構造に目がなく、錠前師ギルドの古参と師弟関係にある',
+  '【宮廷料理人の味見役経験】毒見の作法と高級食材の目利きができ、貴族邸の厨房スタッフと仲が良い',
+  '【葬儀屋・墓守の静かな人脈】古い墓所や霊廟の構造に詳しく、街の墓守や神殿の従者と信頼関係がある',
+  '【吟遊詩人協会のパトロン志望】大陸中の英雄譚とゴシップを記憶しており、酒場の楽師たちから慕われている',
+  '【馬車組合の整備職人】車軸の修理と街道のぬかるみ回避に長け、御者たちの休憩所で重宝されている',
+  '【魔導具のジャンク修理屋】壊れた魔導ランプや古代の歯車を直す技術を持ち、偏屈な魔導技師と知り合い',
+  '【傭兵団の元会計係】食料・矢弾の原価計算と報酬交渉にシビアで、各地の傭兵仲介人と顔が利く',
+  '【星詠み占星術の趣味人】夜空の星図から方角と天候の急変を予測でき、天文台の観測士と文通している',
+  '【城壁衛兵隊の非番ボード仲間】衛兵たちの巡回シフトや警備の盲点を知り尽くしている',
+  '【古地図コレクターの文通仲間】廃村や旧街道の抜け道に詳しく、各地の測量士と地図を交換している',
+  '【王都地下水路の元掃除人】都市の地下構造や排水網の抜け穴を熟知し、裏の運び屋と顔馴染み',
+  '【修道院の写本室アルバイト歴】古い契約書や聖印の真贋を見抜く目があり、神殿の書記官に知己が多い',
+  '【辺境の猟師組合の客分】獣の足跡や風向きから天候・魔獣の移動を読む技術と山岳案内人の伝手を持つ',
+  '【酒造ギルドの利き酒師見習い】各地の地酒と醸造所の事情に明るく、酒場店主たちとすぐに打ち解ける',
+  '【貴族家のお家騒動調停アシスタント】紋章と家系図を暗記しており、執事や侍女たちの裏事情に通じている',
+];
+
+function pickRandomSpecialtyConnection() {
+  return SPECIALTY_CONNECTIONS_POOL[Math.floor(Math.random() * SPECIALTY_CONNECTIONS_POOL.length)];
+}
+
+// ============================================================================
+// 2. インラインSVGアイコン（外部依存エラー防止）
+// ============================================================================
+function StarIcon({ filled = false, className = 'w-4 h-4' }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill={filled ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2">
+      <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+    </svg>
+  );
+}
+
+function RefreshIcon({ className = 'w-4 h-4' }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="2">
+      <polyline points="23 4 23 10 17 10" />
+      <polyline points="1 20 1 14 7 14" />
+      <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+    </svg>
+  );
+}
+
+function CompassIcon({ className = 'w-4 h-4' }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="2">
+      <circle cx="12" cy="12" r="10" />
+      <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" />
+    </svg>
+  );
+}
+
+function StoreIcon({ className = 'w-4 h-4' }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="2">
+      <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+      <polyline points="9 22 9 12 15 12 15 22" />
+    </svg>
+  );
+}
+
+function ChatIcon({ className = 'w-4 h-4' }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="2">
+      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+    </svg>
+  );
+}
+
+function UsersIcon({ className = 'w-4 h-4' }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="2">
+      <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+      <circle cx="9" cy="7" r="4" />
+      <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+      <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+    </svg>
+  );
+}
+
+function MoonIcon({ className = 'w-4 h-4' }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="2">
+      <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+    </svg>
+  );
+}
+
+// ============================================================================
+// 3. 汎用ヘルパー・多重オートセーブ・Gemini API連携
+// ============================================================================
+function safeClone(obj) {
+  return JSON.parse(JSON.stringify(obj));
+}
+
+function clamp(val, min, max) {
+  return Math.max(min, Math.min(max, val));
+}
+
+function pickRandom(arr) {
+  if (!Array.isArray(arr) || arr.length === 0) return null;
+  return arr[Math.floor(Math.random() * arr.length)];
+}
+
+function formatYen(amount) {
+  const num = Math.round(Number(amount) || 0);
+  return `${num.toLocaleString('ja-JP')}円`;
+}
+
+function rollDropLoot(isBoss = false) {
+  const r = Math.random();
+  if (isBoss && r < 0.04) {
+    return LOOT_MASTER[pickRandom(SUPER_RARE_LOOT_KEYS)];
+  }
+  if (r < (isBoss ? 0.22 : 0.08)) {
+    return LOOT_MASTER[pickRandom(RARE_LOOT_KEYS)];
+  }
+  return LOOT_MASTER[pickRandom(NORMAL_LOOT_KEYS)];
+}
+
+function persistAllBackups(data) {
+  try {
+    const serialized = JSON.stringify(data);
+    localStorage.setItem(SAVE_KEY, serialized);
+    BACKUP_KEYS.forEach((k) => localStorage.setItem(k, serialized));
+    try {
+      sessionStorage.setItem(SAVE_KEY, serialized);
+    } catch (_e) {
+      // ignore sessionStorage error
+    }
+    try {
+      window.name = `COG_SAVE::${serialized}`;
+    } catch (_e) {
+      // ignore window.name error
+    }
+  } catch (_err) {
+    // ストレージ容量制限時は無視
+  }
+}
+
+function loadFromAnyBackup() {
+  const keys = [SAVE_KEY, ...BACKUP_KEYS];
+  for (const k of keys) {
+    try {
+      const raw = localStorage.getItem(k);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const clean = sanitizeSaveData(parsed);
+        if (clean) return clean;
+      }
+    } catch (_err) {
+      // 次のバックアップを試行
+    }
+  }
+  try {
+    const sRaw = sessionStorage.getItem(SAVE_KEY);
+    if (sRaw) {
+      const clean = sanitizeSaveData(JSON.parse(sRaw));
+      if (clean) return clean;
+    }
+  } catch (_e) {
+    // ignore
+  }
+  try {
+    if (typeof window.name === 'string' && window.name.startsWith('COG_SAVE::')) {
+      const wRaw = window.name.slice('COG_SAVE::'.length);
+      const clean = sanitizeSaveData(JSON.parse(wRaw));
+      if (clean) return clean;
+    }
+  } catch (_e) {
+    // ignore
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Gemini API設定（APIキー・モデル名）
+// キーはこのブラウザの localStorage にのみ保存し、セーブデータには含めない。
+// キー未設定時は従来どおり Gemini Canvas の自動認証を前提とした呼び出しを行う。
+// ---------------------------------------------------------------------------
+const AI_SETTINGS_KEY = 'chronicle_of_guilds_ai_settings';
+const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+const CANVAS_GEMINI_MODEL = 'gemini-2.5-flash-preview-09-2025';
+const GEMINI_TIMEOUT_MS = 30000;
+
+const aiListeners = new Set();
+let aiStatus = { state: 'idle', message: '', at: null };
+
+function loadAiSettings() {
+  try {
+    const raw = localStorage.getItem(AI_SETTINGS_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return {
+      apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '',
+      model: typeof parsed.model === 'string' && parsed.model.trim() ? parsed.model.trim() : DEFAULT_GEMINI_MODEL,
+    };
+  } catch (_e) {
+    return { apiKey: '', model: DEFAULT_GEMINI_MODEL };
+  }
+}
+
+function notifyAiListeners() {
+  aiListeners.forEach((fn) => fn());
+}
+
+function saveAiSettings(settings) {
+  try {
+    if (settings.apiKey) {
+      localStorage.setItem(
+        AI_SETTINGS_KEY,
+        JSON.stringify({ apiKey: settings.apiKey.trim(), model: (settings.model || DEFAULT_GEMINI_MODEL).trim() })
+      );
+    } else {
+      localStorage.removeItem(AI_SETTINGS_KEY);
+    }
+  } catch (_e) {
+    // ストレージ不可の環境では保存されない
+  }
+  aiStatus = { state: 'idle', message: '', at: null };
+  notifyAiListeners();
+}
+
+function setAiStatus(next) {
+  aiStatus = { ...next, at: new Date() };
+  notifyAiListeners();
+}
+
+function useAiState() {
+  const [, forceRender] = useState(0);
+  useEffect(() => {
+    const fn = () => forceRender((n) => n + 1);
+    aiListeners.add(fn);
+    return () => aiListeners.delete(fn);
+  }, []);
+  return { status: aiStatus, hasKey: Boolean(loadAiSettings().apiKey) };
+}
+
+function describeAiError(err) {
+  if (err?.name === 'TimeoutError' || err?.name === 'AbortError') return '応答がタイムアウトしました（30秒）';
+  if (err?.name === 'DataCloneError') {
+    return 'この表示環境では通信が中継・制限されています。HTMLファイルをダウンロードし、SafariやChromeで直接開いてください';
+  }
+  // 中継された fetch のエラーは別のフレーム由来で instanceof が効かないため、名前と文言でも判定する
+  if (err instanceof TypeError || err?.name === 'TypeError' || /Load failed|Failed to fetch|NetworkError/i.test(err?.message || '')) {
+    return 'Geminiに接続できませんでした。ネットワークを確認するか、アプリ内プレビューではなくSafariやChromeで直接開いてください';
+  }
+  const status = err?.httpStatus;
+  const detail = err?.message || '';
+  if (status === 400 && /API key/i.test(detail)) return 'APIキーが無効です。キーを確認してください';
+  if (status === 400) return `リクエストが拒否されました（${detail.slice(0, 80)}）`;
+  if (status === 401 || status === 403) return 'APIキーに権限がありません。キーを確認してください';
+  if (status === 404) return 'モデルが見つかりません。モデル名を確認してください';
+  if (status === 429) return '利用回数の上限に達しました。しばらく待ってから再度お試しください';
+  if (status >= 500) return `Gemini側のエラーです（HTTP ${status}）`;
+  return detail || '不明なエラー';
+}
+
+async function requestGemini(prompt, responseSchema, settings) {
+  const { apiKey, model } = settings;
+  const useOwnKey = Boolean(apiKey);
+  const modelName = useOwnKey ? model : CANVAS_GEMINI_MODEL;
+  const url = useOwnKey
+    ? `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`
+    : `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=`;
+
+  const generationConfig = {
+    responseMimeType: 'application/json',
+    responseSchema,
+    temperature: 0.85,
+    // 思考トークンも出力上限に含まれるため、自前キー利用時は余裕を持たせる
+    maxOutputTokens: useOwnKey ? 8192 : 1600,
+  };
+  if (useOwnKey && /^gemini-2\.5-flash/.test(modelName)) {
+    // 2.5 Flash系は思考を切って応答を速く・JSONの途切れを防ぐ
+    generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  }
+
+  const headers = { 'Content-Type': 'application/json' };
+  if (useOwnKey) headers['x-goog-api-key'] = apiKey;
+
+  // アプリ内プレビュー等では fetch が postMessage で中継され、AbortSignal を渡すと
+  // DataCloneError になる。そのため signal は渡さず、タイムアウトは Promise.race で判定する。
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error('timeout');
+      err.name = 'TimeoutError';
+      reject(err);
+    }, GEMINI_TIMEOUT_MS);
+  });
+  try {
+    const resp = await Promise.race([
+      fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig }),
+      }),
+      timeout,
+    ]);
+    if (!resp.ok) {
+      let detail = `HTTP ${resp.status}`;
+      try {
+        const errJson = await resp.json();
+        if (errJson?.error?.message) detail = errJson.error.message;
+      } catch (_e) {
+        // 本文なし
+      }
+      const err = new Error(detail);
+      err.httpStatus = resp.status;
+      throw err;
+    }
+    const json = await resp.json();
+    const candidate = json?.candidates?.[0];
+    const rawText = candidate?.content?.parts?.map((p) => p.text || '').join('');
+    if (!rawText) {
+      throw new Error(`空の応答が返りました（${candidate?.finishReason || json?.promptFeedback?.blockReason || '理由不明'}）`);
+    }
+    try {
+      return JSON.parse(rawText);
+    } catch (_e) {
+      throw new Error(`応答のJSONを解析できませんでした（${candidate?.finishReason || '理由不明'}）`);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function callGeminiWithFallback(prompt, responseSchema, fallbackFn) {
+  const settings = loadAiSettings();
+  try {
+    const result = await requestGemini(prompt, responseSchema, settings);
+    setAiStatus({ state: 'ok', message: settings.apiKey ? settings.model : 'Canvas' });
+    return result;
+  } catch (err) {
+    setAiStatus({
+      state: settings.apiKey ? 'error' : 'nokey',
+      message: settings.apiKey ? describeAiError(err) : 'APIキー未設定のため定型文を使用しました',
+    });
+    return fallbackFn();
+  }
+}
+
+// 「休息・情勢」タブに置くAI設定パネル
+function AiSettingsPanel() {
+  const { status, hasKey } = useAiState();
+  const initial = loadAiSettings();
+  const [keyInput, setKeyInput] = useState(initial.apiKey);
+  const [modelInput, setModelInput] = useState(initial.model);
+  const [showKey, setShowKey] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  const handleSaveAndTest = async (e) => {
+    e.preventDefault();
+    const settings = { apiKey: keyInput.trim(), model: modelInput.trim() || DEFAULT_GEMINI_MODEL };
+    if (!settings.apiKey) {
+      setTestResult({ ok: false, text: 'APIキーを入力してください' });
+      return;
+    }
+    saveAiSettings(settings);
+    setModelInput(settings.model);
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const res = await requestGemini(
+        '接続確認です。message に「接続成功」とだけ入れたJSONを返してください。',
+        { type: 'OBJECT', properties: { message: { type: 'STRING' } }, required: ['message'] },
+        settings
+      );
+      setAiStatus({ state: 'ok', message: settings.model });
+      setTestResult({ ok: true, text: `保存して接続を確認しました（${settings.model}：${String(res?.message || 'OK').slice(0, 20)}）` });
+    } catch (err) {
+      const msg = describeAiError(err);
+      setAiStatus({ state: 'error', message: msg });
+      setTestResult({ ok: false, text: `保存しましたが接続に失敗しました：${msg}` });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const handleClear = () => {
+    saveAiSettings({ apiKey: '' });
+    setKeyInput('');
+    setModelInput(DEFAULT_GEMINI_MODEL);
+    setConfirmClear(false);
+    setTestResult({ ok: true, text: 'APIキーを削除しました。AI生成は定型文に切り替わります' });
+  };
+
+  const statusLine =
+    status.state === 'ok'
+      ? { cls: 'text-emerald-300', text: `直近のAI生成：成功（${status.message}）` }
+      : status.state === 'error'
+      ? { cls: 'text-rose-300', text: `直近のAI生成：失敗し定型文を使用 — ${status.message}` }
+      : status.state === 'nokey'
+      ? { cls: 'text-slate-400', text: `直近のAI生成：${status.message}` }
+      : null;
+
+  return (
+    <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="font-extrabold text-slate-200">AI設定（Gemini）</h3>
+        <span
+          className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${
+            hasKey ? 'bg-emerald-950 border-emerald-500/50 text-emerald-200' : 'bg-slate-800 border-slate-600 text-slate-300'
+          }`}
+        >
+          {hasKey ? 'キー設定済み' : '未設定（定型文）'}
+        </span>
+      </div>
+      <p className="text-[11px] text-slate-400 leading-relaxed">
+        Google AI StudioのAPIキーを入れると、会話・夜の物語・戦闘描写・掲示板更新がAIで生成されます。キーはこのブラウザ内にだけ保存され、次回起動時も自動で使われます（セーブデータのJSON書き出しには含まれません）。
+      </p>
+      <form onSubmit={handleSaveAndTest} className="space-y-2">
+        <label htmlFor="ai-api-key" className="block text-[11px] font-bold text-slate-300">
+          APIキー
+        </label>
+        <div className="flex gap-1">
+          <input
+            id="ai-api-key"
+            type={showKey ? 'text' : 'password'}
+            value={keyInput}
+            onChange={(e) => setKeyInput(e.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="AIza..."
+            className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-[12px] text-slate-100 font-mono"
+          />
+          <button
+            type="button"
+            onClick={() => setShowKey((v) => !v)}
+            className="px-2 rounded-lg bg-slate-800 border border-slate-700 text-[10px] text-slate-300 shrink-0"
+          >
+            {showKey ? '隠す' : '表示'}
+          </button>
+        </div>
+        <label htmlFor="ai-model" className="block text-[11px] font-bold text-slate-300">
+          モデル名
+        </label>
+        <input
+          id="ai-model"
+          type="text"
+          value={modelInput}
+          onChange={(e) => setModelInput(e.target.value)}
+          autoComplete="off"
+          spellCheck={false}
+          placeholder={DEFAULT_GEMINI_MODEL}
+          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-[12px] text-slate-100 font-mono"
+        />
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="submit"
+            disabled={testing}
+            className="py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-slate-950 font-extrabold text-[11px]"
+          >
+            {testing ? '接続確認中...' : '保存して接続テスト'}
+          </button>
+          {!confirmClear ? (
+            <button
+              type="button"
+              onClick={() => setConfirmClear(true)}
+              disabled={!hasKey}
+              className="py-2 rounded-xl bg-slate-800 hover:bg-rose-950 disabled:opacity-40 border border-slate-700 text-[11px] font-bold text-rose-300"
+            >
+              キーを削除
+            </button>
+          ) : (
+            <div className="flex gap-1">
+              <button
+                type="button"
+                onClick={handleClear}
+                className="flex-1 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-[10px]"
+              >
+                本当に削除
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmClear(false)}
+                className="px-2 py-2 rounded-xl bg-slate-800 text-slate-300 text-[10px]"
+              >
+                戻る
+              </button>
+            </div>
+          )}
+        </div>
+      </form>
+      {testResult && (
+        <div className={`text-[11px] font-bold ${testResult.ok ? 'text-emerald-300' : 'text-rose-300'}`}>{testResult.text}</div>
+      )}
+      {statusLine && <div className={`text-[11px] ${statusLine.cls}`}>{statusLine.text}</div>}
+    </section>
+  );
+}
+
+// ============================================================================
+// 4. キャラクター特性解析・スキル生成・NPC＆特命ミッション生成
+// ============================================================================
+function analyzeFreeTextTraits(lifeGoal = '', growthStrategy = '', innateTraits = '') {
+  const combined = `${lifeGoal} ${growthStrategy} ${innateTraits}`;
+  const weights = { str: 1.0, vit: 1.0, agi: 1.0, int: 1.0, mnd: 1.0, luk: 1.0 };
+
+  if (/剣|斧|槍|剛力|前衛|騎士|戦士|力|肉体|武|斬/.test(combined)) {
+    weights.str += 0.35;
+    weights.vit += 0.2;
+  }
+  if (/守|盾|頑丈|鉄壁|耐|重装|壁/.test(combined)) {
+    weights.vit += 0.4;
+    weights.mnd += 0.15;
+  }
+  if (/速|敏捷|回避|逃|隠密|盗賊|斥候|軽装|先制|影|身軽/.test(combined)) {
+    weights.agi += 0.4;
+    weights.luk += 0.2;
+  }
+  if (/魔|知|学|遺跡|杖|詠唱|星|書|研究|賢|鑑定/.test(combined)) {
+    weights.int += 0.4;
+    weights.mnd += 0.25;
+  }
+  if (/商|金|交渉|調停|貴族|人心|信仰|祈|癒|面倒見/.test(combined)) {
+    weights.mnd += 0.3;
+    weights.luk += 0.3;
+  }
+  if (/運|賭|奇跡|宝|勘/.test(combined)) {
+    weights.luk += 0.45;
+  }
+
+  const mults = { hp: 1.0, sp: 1.0, mp: 1.0 };
+  if (/打たれ弱|虚弱|病弱|小柄|脆/.test(innateTraits)) {
+    mults.hp = 0.88;
+    mults.mp = 1.12;
+    weights.agi += 0.15;
+  } else if (/頑健|タフ|大柄|怪力/.test(innateTraits)) {
+    mults.hp = 1.15;
+    mults.sp = 1.1;
+  }
+
+  let preferredGuild = 'subjugation';
+  if (/遺跡|古代|魔導|真理|調査|図書館/.test(combined)) preferredGuild = 'exploration';
+  else if (/金|商|富|店|交易|財|宿/.test(combined)) preferredGuild = 'commerce';
+  else if (/裏|密|調停|影|貴族|情報/.test(combined)) preferredGuild = 'mediation';
+
+  return { weights, mults, preferredGuild };
+}
+
+function createRoleSkills(role, level = 1) {
+  const uid = () => `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  if (role === 'tank') {
+    return {
+      active: [
+        {
+          id: `sk_${uid()}`,
+          name: '鉄壁の盾撃',
+          category: 'physical',
+          resourceType: 'sp',
+          cost: 10,
+          powerMultiplier: 1.35,
+          hitBonus: 14,
+          masteryLevel: 1,
+          description: '大盾で強打し、敵の注意を引きつけつつ堅実な物理ダメージを与える。',
+        },
+        {
+          id: `sk_${uid()}`,
+          name: '不屈の鼓舞',
+          category: 'support',
+          resourceType: 'sp',
+          cost: 12,
+          powerMultiplier: 1.0,
+          hitBonus: 20,
+          healAmount: 14 + level * 3,
+          masteryLevel: 1,
+          description: '呼吸を整えて自身の生命力(HP)を回復し、前線を維持する。',
+        },
+      ],
+      passive: [
+        {
+          id: `ps_${uid()}`,
+          name: '重装の心得',
+          passiveType: 'stat_boost_phys',
+          passiveValue: 2 + Math.floor(level / 3),
+          masteryLevel: 1,
+          description: '装備中、筋力と耐久が上昇する。',
+        },
+      ],
+    };
+  }
+  if (role === 'caster') {
+    return {
+      active: [
+        {
+          id: `sk_${uid()}`,
+          name: '蒼穹の魔導槍',
+          category: 'magic',
+          resourceType: 'mp',
+          cost: 12,
+          powerMultiplier: 1.65,
+          hitBonus: 16,
+          masteryLevel: 1,
+          description: '凝縮した魔力の槍を放ち、遠距離から高い魔法ダメージを与える。',
+        },
+        {
+          id: `sk_${uid()}`,
+          name: '星屑の連鎖弾',
+          category: 'magic',
+          resourceType: 'mp',
+          cost: 9,
+          powerMultiplier: 1.4,
+          hitBonus: 20,
+          masteryLevel: 1,
+          description: '消費を抑えた魔力弾で敵の隙を正確に射抜く。',
+        },
+      ],
+      passive: [
+        {
+          id: `ps_${uid()}`,
+          name: '魔力循環の理',
+          passiveType: 'stat_boost_magic',
+          passiveValue: 2 + Math.floor(level / 3),
+          masteryLevel: 1,
+          description: '装備中、知力と精神が上昇する。',
+        },
+      ],
+    };
+  }
+  if (role === 'healer') {
+    return {
+      active: [
+        {
+          id: `sk_${uid()}`,
+          name: '聖光の癒やし',
+          category: 'support',
+          resourceType: 'mp',
+          cost: 12,
+          powerMultiplier: 1.0,
+          hitBonus: 25,
+          healAmount: 20 + level * 4,
+          masteryLevel: 1,
+          description: '負傷した味方（または自身）の生命力(HP)を温かな聖光で回復する。',
+        },
+        {
+          id: `sk_${uid()}`,
+          name: '断罪の閃光',
+          category: 'magic',
+          resourceType: 'mp',
+          cost: 10,
+          powerMultiplier: 1.45,
+          hitBonus: 15,
+          masteryLevel: 1,
+          description: '邪悪を払う聖なる光で敵を打ち据える。',
+        },
+      ],
+      passive: [
+        {
+          id: `ps_${uid()}`,
+          name: '慈愛の祈り',
+          passiveType: 'stat_boost_magic',
+          passiveValue: 2 + Math.floor(level / 3),
+          masteryLevel: 1,
+          description: '装備中、知力と精神が上昇する。',
+        },
+      ],
+    };
+  }
+  if (role === 'scout') {
+    return {
+      active: [
+        {
+          id: `sk_${uid()}`,
+          name: '影縫いの急所射ち',
+          category: 'physical',
+          resourceType: 'sp',
+          cost: 10,
+          powerMultiplier: 1.55,
+          hitBonus: 18,
+          masteryLevel: 1,
+          description: '死角から急所を狙い撃ち、高い会心期待値で貫く。',
+        },
+        {
+          id: `sk_${uid()}`,
+          name: '陽動ステップ',
+          category: 'physical',
+          resourceType: 'sp',
+          cost: 8,
+          powerMultiplier: 1.3,
+          hitBonus: 22,
+          masteryLevel: 1,
+          description: '軽快な足捌きで斬り抜け、敵の攻撃を翻弄する。',
+        },
+      ],
+      passive: [
+        {
+          id: `ps_${uid()}`,
+          name: '野戦の直感',
+          passiveType: 'stat_boost_agile',
+          passiveValue: 2 + Math.floor(level / 3),
+          masteryLevel: 1,
+          description: '装備中、敏捷と幸運が上昇する。',
+        },
+      ],
+    };
+  }
+  return {
+    active: [
+      {
+        id: `sk_${uid()}`,
+        name: '烈風二連斬',
+        category: 'physical',
+        resourceType: 'sp',
+        cost: 11,
+        powerMultiplier: 1.55,
+        hitBonus: 14,
+        masteryLevel: 1,
+        description: '鋭い踏み込みから二度の斬撃を叩き込む主力剣技。',
+      },
+      {
+        id: `sk_${uid()}`,
+        name: '牙突一閃',
+        category: 'physical',
+        resourceType: 'sp',
+        cost: 9,
+        powerMultiplier: 1.4,
+        hitBonus: 18,
+        masteryLevel: 1,
+        description: '隙の少ない突きで確実にダメージを重ねる。',
+      },
+    ],
+    passive: [
+      {
+        id: `ps_${uid()}`,
+        name: '剣士の闘志',
+        passiveType: 'stat_boost_phys',
+        passiveValue: 2 + Math.floor(level / 3),
+        masteryLevel: 1,
+        description: '装備中、筋力と耐久が上昇する。',
+      },
+    ],
+  };
+}
+
+// 主人公レベルアップ時のスキル閃き生成
+function generateInspiredSkillForPlayer(saveData) {
+  const lv = saveData.status.level;
+  const w = saveData.profile.traitBiases?.weights || { str: 1, vit: 1, agi: 1, int: 1, mnd: 1, luk: 1 };
+  const uid = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+
+  if (Math.random() < 0.65) {
+    if (w.int >= w.str && w.int >= w.agi) {
+      const names = ['星辰の奔流', '蒼炎の魔導陣', '聖銀の浄化光', '雷鳴の魔槍'];
+      const chosenName = pickRandom(names);
+      return {
+        kind: 'active',
+        skill: {
+          id: `sk_insp_${uid}`,
+          name: chosenName,
+          category: 'magic',
+          resourceType: 'mp',
+          cost: 12 + Math.floor(lv / 2),
+          powerMultiplier: Number((1.65 + lv * 0.04).toFixed(2)),
+          hitBonus: 18,
+          masteryLevel: 1,
+          description: `MPを${12 + Math.floor(lv / 2)}消費し、研ぎ澄ました魔力で高威力の術式を放つ。`,
+        },
+      };
+    }
+    if (w.agi >= w.str) {
+      const names = ['疾風迅雷の連撃', '影縫いの見切り斬', '旋風燕返し', '紫電一閃'];
+      const chosenName = pickRandom(names);
+      return {
+        kind: 'active',
+        skill: {
+          id: `sk_insp_${uid}`,
+          name: chosenName,
+          category: 'physical',
+          resourceType: 'sp',
+          cost: 11 + Math.floor(lv / 2),
+          powerMultiplier: Number((1.6 + lv * 0.04).toFixed(2)),
+          hitBonus: 20,
+          masteryLevel: 1,
+          description: `SPを${11 + Math.floor(lv / 2)}消費し、神速の踏み込みから急所を貫く。`,
+        },
+      };
+    }
+    const names = ['覇王の烈斬', '砕岩の重撃', '不屈の戦吼斬', '蒼鋼・双連撃'];
+    const chosenName = pickRandom(names);
+    return {
+      kind: 'active',
+      skill: {
+        id: `sk_insp_${uid}`,
+        name: chosenName,
+        category: 'physical',
+        resourceType: 'sp',
+        cost: 12 + Math.floor(lv / 2),
+        powerMultiplier: Number((1.65 + lv * 0.04).toFixed(2)),
+        hitBonus: 15,
+        masteryLevel: 1,
+        description: `SPを${12 + Math.floor(lv / 2)}消費し、全身の筋力を乗せた渾身の一撃を叩き込む。`,
+      },
+    };
+  }
+
+  const passivePool = [
+    {
+      name: '戦場の呼吸法',
+      passiveType: 'stat_boost_phys',
+      passiveValue: 3 + Math.floor(lv / 2),
+      description: `装備中、筋力と耐久がそれぞれ +${3 + Math.floor(lv / 2)} 上昇する。`,
+    },
+    {
+      name: '星詠みの魔導回路',
+      passiveType: 'stat_boost_magic',
+      passiveValue: 3 + Math.floor(lv / 2),
+      description: `装備中、知力と精神がそれぞれ +${3 + Math.floor(lv / 2)} 上昇する。`,
+    },
+    {
+      name: '野伏の危機察知',
+      passiveType: 'stat_boost_agile',
+      passiveValue: 3 + Math.floor(lv / 2),
+      description: `装備中、敏捷と幸運がそれぞれ +${3 + Math.floor(lv / 2)} 上昇する。`,
+    },
+  ];
+  const picked = pickRandom(passivePool);
+  return {
+    kind: 'passive',
+    skill: {
+      id: `ps_insp_${uid}`,
+      name: picked.name,
+      passiveType: picked.passiveType,
+      passiveValue: picked.passiveValue,
+      masteryLevel: 1,
+      description: picked.description,
+    },
+  };
+}
+
+// 酒場の冒険者候補1名を自動生成
+function generateSingleTavernCandidate(playerLevel, playerTraitsText = '') {
+  const gender = Math.random() < 0.5 ? 'male' : 'female';
+  const maleNames = [
+    'レオン', 'バルド', 'セドリック', 'ユーリ', 'ガウェイン', 'カイン', 'ルーク', 'ロランド', 'ハインツ', 'ダミアン',
+    'オスカー', 'ギルバート', 'テオドール', 'ヴァルター', 'レイヴン', 'ジーク', 'フェリクス', 'アルフォンス', 'モーリス', 'クロード',
+  ];
+  const femaleNames = [
+    'リリア', 'セリーヌ', 'ヒルダ', 'フレア', 'イリス', 'クラリス', 'ミレイユ', 'アリア', 'ノエル', 'エステル',
+    'ヴィヴィアン', 'セシリア', 'ロゼッタ', 'フィオナ', 'ベアトリス', 'カチュア', 'エレオノーラ', 'シルヴィア', 'メル', 'コレット',
+  ];
+  const maleFirstPersons = ['俺', '僕', '私', 'わし', 'オイラ'];
+  const femaleFirstPersons = ['私', 'あたし', 'わたくし', 'ボク', 'ウチ'];
+
+  const namePool = gender === 'male' ? maleNames : femaleNames;
+  const fpPool = gender === 'male' ? maleFirstPersons : femaleFirstPersons;
+  const name = namePool[Math.floor(Math.random() * namePool.length)];
+  const firstPerson = fpPool[Math.floor(Math.random() * fpPool.length)];
+
+  const roles = ['tank', 'striker', 'scout', 'caster', 'healer'];
+  const combatRole = roles[Math.floor(Math.random() * roles.length)];
+  const roleMeta = ROLE_META[combatRole];
+
+  const goalsByRole = {
+    tank: [
+      'かつて守りきれなかった故郷の仲間たちの分まで、誰一人死なせない盾になること',
+      '王国騎士団への推挙を勝ち取り、老いた両親に安穏な暮らしを贈ること',
+      '巨大な古竜のブレスすら受け止める伝説の盾を鍛えてもらうこと',
+      '悪徳商人に騙されて背負った実家の借金を完済し、畑を買い戻すこと',
+      '「あいつが前に立っていれば絶対に死なない」と酒場で奢られ続ける人気者になること',
+      '自分の頑丈さを証明するため、大陸中の危険な断崖と魔獣の突撃を正面から受け止めること',
+      '退役後に小さな武術道場とパン屋を併設した店を開き、のんびり余生を送ること',
+    ],
+    striker: [
+      '己の剣技を極限まで磨き上げ、大陸最強の剣士として歴史に名を刻むこと',
+      'かつて自分を振った幼馴染を見返すため、無駄に格好いい二つ名で有名になること',
+      '金貨を山ほど稼ぎ、大陸中の酒場の名物肉料理と地酒を全制覇してグルメ本を出すこと',
+      '奪われた一族の宝剣を取り戻し、落ちぶれた家名を再興すること',
+      '朝起きるのが大の苦手なので、一生働かずに昼まで寝て暮らせる不労所得の不動産を買うこと',
+      '強敵との死闘を潜り抜け、誰にも縛られない自由な生き様を貫くこと',
+      'かつて自分を打ち負かした謎の黒騎士と再戦し、今度こそ一矢報いること',
+    ],
+    scout: [
+      '未踏の古代遺跡の地図を完成させ、王立地理院にその名を認めさせること',
+      '裏社会の賭場で抱えた借金を完済し、静かな港町で小さな骨董屋を開くこと',
+      '極度の方向音痴を克服するため、大陸の端から端まで自分の足で歩き切ること',
+      '誰も開けられたことのない古代王国の宝物庫の錠前をこの手で解錠すること',
+      '魔獣に好かれやすい体質を逆手に取り、『世界の魔獣・撫で心地図鑑』を完成させること',
+      '風のように各地を渡り歩き、吟遊詩人に語り継がれる痛快な義賊になること',
+      '消息を絶った兄の足跡を追い、古代迷宮の奥に隠された真実を突き止めること',
+    ],
+    caster: [
+      '失われた古代魔導の真理を解き明かし、大魔導師の称号を得ること',
+      '自分を追放した王立魔導院の古参教授たちを見返すほどの世紀の大発見を成し遂げること',
+      '幽霊や呪いの存在を一切信じておらず、心霊スポットの怪異を魔導で論破・粉砕すること',
+      '故郷の村を蝕む原因不明の呪いを解く術式を見つけ出すこと',
+      '古代王国の自律魔導人形を修理して自分専用の執事兼話し相手にすること',
+      '属性魔法の限界を超え、まだ誰も見たことのない新系統の魔導を編み出すこと',
+      '魔導書の買いすぎで破産寸前のため、遺跡の遺物を売り捌いて蔵書庫を建てること',
+    ],
+    healer: [
+      '疫病で失われた修道院を再建するための資金と名声を得ること',
+      '貧しい人々でも無料で治療を受けられる施療院を城塞都市に設立すること',
+      '教団の堅苦しい戒律に飽きて飛び出した身として、酒と冒険を楽しみながら人助けをすること',
+      '失明した幼馴染の目を治すため、伝説の霊薬の調合レシピを探し求めること',
+      '戦場で傷つく冒険者たちを一人でも多く救い、生還させること',
+      '聖遺物の行方を追い、世界に蔓延る瘴気の源を浄化すること',
+      'あらゆる毒草と薬草を自ら味見して効能を確かめる究極の薬草事典を編纂すること',
+    ],
+  };
+
+  const strategiesByRole = {
+    tank: [
+      '最前列で敵の注意を引きつけ、頑健な肉体と重装で味方を守り抜く',
+      '無理な攻めは避け、鉄壁の守りで敵の息切れを誘ってから反撃する',
+      '自分の防具が傷つくのを極端に嫌うため、むしろ完璧な盾捌きでカスり傷すら防ぐ',
+      '仲間の負傷状況に常に目を配り、危険な攻撃は迷わず身を挺して庇う',
+      '大声で敵を挑発してヘイトを独り占めし、後衛が安全に撃てる環境を作る',
+    ],
+    striker: [
+      '敏捷と筋力をバランスよく鍛え、好機を見極めて一気に畳み掛ける',
+      '戦闘中も敵の装備の査定額と修理費を暗算しながら、一番高そうな獲物から狙う',
+      '敵の攻撃を紙一重で見切り、カウンターの連撃で主導権を握る',
+      '味方の攻撃にすかさず追撃を重ね、連携の波で敵に反撃の暇を与えない',
+      '面倒な長期戦は嫌いなので、開幕から全力の技を叩き込んで短期決戦を狙う',
+    ],
+    scout: [
+      '中列から戦況を見極め、味方の攻撃に合わせて的確に急所を射抜く',
+      '危険な正面衝突は徹底して避け、死角と罠を活かして確実に仕留める',
+      '幸運と野生の勘を武器に、好機と見るや大胆不敵に急所を狙い撃つ',
+      '常に退路と逃げ道を確保しながら立ち回り、ピンチでも必ず生還する',
+      '探索時の罠解除や痕跡追跡でパーティを導き、戦闘では遊撃手として立ち回る',
+    ],
+    caster: [
+      '後列から高威力の魔導を放ち、魔力配分を計算しながら戦局を支配する',
+      '汚れや返り血を浴びるのが大嫌いなため、敵を一切近づかせない火力制圧を徹底する',
+      '敵の弱点と行動順を冷静に分析し、最も効率的な術式を選択する',
+      '普段は魔力を温存しつつ、強敵やボス戦では惜しみなく大魔導を解放する',
+      '精神力を高めて魔力循環を安定させ、連戦でも息切れしない持久戦を展開する',
+    ],
+    healer: [
+      '前線には出ず、仲間の傷と魔力の流れを見極めて後方から支え抜く',
+      '治癒と援護を最優先し、パーティ全体の生存率を極限まで高める',
+      '「怪我をする前に治す」をモットーに、早め早めの癒やしと聖光で援護する',
+      '仲間が無事な時は意外と容赦なく断罪の聖光で敵を焼き払う',
+      '精神と頑健を鍛え、どんな過酷な遠征でも最後まで倒れない不屈の支え手となる',
+    ],
+  };
+
+  const traitsPool = {
+    male: [
+      '無骨で口数は少ないが、一度信じた相手は決して裏切らない義理堅さを持つ',
+      '少々お調子者で酒好きだが、戦場では誰よりも冷静に周囲を見渡せる',
+      '生真面目すぎる性格で苦労性だが、地道な鍛錬を欠かさない努力家',
+      '飄々とした態度で本心を隠しがちだが、実は情に厚く面倒見が良い',
+      '元貴族の次男坊で礼儀作法に詳しいが、堅苦しい生活に飽きて剣を取った変わり者',
+      '寝言が凄まじく野営で隣になった仲間を寝不足にさせるが、本人は朝スッキリ起きる',
+      '金勘定に異常に細かく銅貨1枚の貸し借りも覚えているが、仲間の危機には財布の紐が緩む',
+      'かつて傭兵団を渡り歩いた経験から、危険の匂いを察知する野生の勘に優れる',
+      '極度の甘党で戦闘後に角砂糖や干し果実をかじる癖があるが、剣の腕は本物',
+      '穏やかで聞き上手な性格で、初対面の相手ともすぐに打ち解ける人懐っこさがある',
+    ],
+    female: [
+      '華奢な体つきながら芯が強く、逆境でも決して諦めない負けん気を持つ',
+      '礼儀正しく穏やかな物腰だが、戦いの場では驚くほど大胆な判断を下す',
+      '好奇心旺盛で少し抜けているところもあるが、直感と危機察知能力に優れる',
+      'クールで現実主義者に見えて、仲間の小さな変化にもすぐ気づく繊細さを持つ',
+      '姉御肌で面倒見が良く、年下の冒険者や傷ついた仲間を放っておけない性格',
+      '極度の潔癖症でスライムの粘液を浴びると静かにブチ切れて戦闘力が跳ね上がる',
+      '方向音痴すぎて街の中でもよく迷子になるが、なぜか毎回珍しいお宝や近道を見つけ出す',
+      '詩と音楽を愛するロマンチストで、困難な旅路でも希望を失わない明るさを持つ',
+      '少し人見知りだが、信頼した相手にはとことん尽くす一途で誠実な心を持つ',
+      '観察眼が鋭く交渉事も得意な知性派で、パーティの参謀役を自然と担う',
+    ],
+  };
+
+  const quirksPool = [
+    'また、薬草や料理の知識が豊富で野営の食事を美味しく整えるのが得意。',
+    'また、武具の手入れに強いこだわりがあり毎晩欠かさず刃や杖を磨き上げる。',
+    'また、動物や魔獣の気配に敏感で森や街道の移動時に頼りになる。',
+    'また、古い伝承や遺跡の紋章に詳しく旅先で思わぬ発見をすることがある。',
+    'また、金銭感覚がしっかりしており宿や商店での交渉で頼もしい一面を見せる。',
+    'また、どんな窮地でも軽口を叩いて仲間の緊張を和らげる度胸を備えている。',
+    'また、夜目が利き暗がりや迷宮の探索でも落ち着いて周囲を警戒できる。',
+    'また、甘い菓子と温かい紅茶に目がなく休息の時間を何より楽しみにしている。',
+  ];
+
+  const lifeGoal = goalsByRole[combatRole][Math.floor(Math.random() * goalsByRole[combatRole].length)];
+  const growthStrategy = strategiesByRole[combatRole][Math.floor(Math.random() * strategiesByRole[combatRole].length)];
+  const baseTrait = traitsPool[gender][Math.floor(Math.random() * traitsPool[gender].length)];
+  const quirk = quirksPool[Math.floor(Math.random() * quirksPool.length)];
+  const innateTraits = `${baseTrait}。${quirk}`;
+  const specialtyAndConnections = pickRandomSpecialtyConnection();
+
+  const lv = Math.max(1, playerLevel + (Math.random() < 0.35 ? -1 : 0));
+  const weights = roleMeta.weights;
+  const attributes = {
+    str: Math.round((8 + lv * 2.2) * weights.str),
+    vit: Math.round((8 + lv * 2.2) * weights.vit),
+    agi: Math.round((8 + lv * 2.2) * weights.agi),
+    int: Math.round((8 + lv * 2.2) * weights.int),
+    mnd: Math.round((8 + lv * 2.2) * weights.mnd),
+    luk: Math.round((8 + lv * 2.2) * weights.luk),
+  };
+
+  const maxHp = 45 + attributes.vit * 4 + lv * 8;
+  const maxSp = 30 + Math.round((attributes.str + attributes.agi) * 1.4) + lv * 4;
+  const maxMp = 25 + Math.round((attributes.int + attributes.mnd) * 1.5) + lv * 4;
+
+  let initialAffection = 95 + Math.floor(Math.random() * 65);
+  if (playerTraitsText && /守|仲間|旅|商会|遺跡|魔|癒/.test(playerTraitsText)) {
+    initialAffection += 25;
+  }
+
+  const skillSet = createRoleSkills(combatRole, lv);
+
+  return {
+    id: `npc_adv_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    name,
+    gender,
+    firstPerson,
+    combatRole,
+    formation: roleMeta.defaultFormation,
+    isFavorite: false,
+    goalContributed: false,
+    freeText: {
+      lifeGoal,
+      growthStrategy,
+      innateTraits,
+      specialtyAndConnections,
+    },
+    traitBiases: {
+      weights,
+    },
+    affection: clamp(initialAffection, 50, 220),
+    trust: 10 + Math.floor(Math.random() * 15),
+    level: lv,
+    exp: 0,
+    nextLevelExp: lv * 100,
+    attributes,
+    resources: {
+      hp: { current: maxHp, max: maxHp },
+      sp: { current: maxSp, max: maxSp, regenPerTurn: Math.max(4, Math.round(attributes.vit * 0.35)) },
+      mp: { current: maxMp, max: maxMp, regenPerTurn: Math.max(4, Math.round(attributes.mnd * 0.35)) },
+    },
+    equipments: {
+      weapon: null,
+      armor: null,
+      accessory: null,
+    },
+    stance: 'balanced',
+    activeSkills: skillSet.active,
+    passiveSkills: skillSet.passive,
+    equippedActiveIds: skillSet.active.slice(0, 2).map((s) => s.id),
+    equippedPassiveIds: skillSet.passive.slice(0, 2).map((p) => p.id),
+    memoryLog: [],
+  };
+}
+
+function createInitialTownNpcs() {
+  return [
+    {
+      id: 'npc_garick',
+      name: '鍛冶師ガリック',
+      gender: 'male',
+      firstPerson: 'わし',
+      role: 'blacksmith',
+      roleLabel: '武器屋・鍛冶親方',
+      specialtySlot: 'weapon',
+      goalContributed: false,
+      freeText: {
+        lifeGoal: '古王国の名匠を超える至高の業物を鍛え上げること',
+        growthStrategy: '数多くの武具や鉱石・牙を打ち直し、鉄の声に耳を傾け続ける',
+        innateTraits: '無骨で頑固な職人気質だが、腕を認めた冒険者にはとことん世話を焼く',
+        specialtyAndConnections: '【王都鍛冶組合の古参顔役 ＆ 鉱山師の酒仲間】希少鉱石の産地と武器の鍛造癖を瞬時に見抜く',
+      },
+      craftLevel: 1,
+      craftExp: 0,
+      nextCraftExp: 4500,
+      affection: 120,
+      trust: 40,
+      memoryLog: ['王都の工房で腕を磨いたベテラン鍛冶師。'],
+    },
+    {
+      id: 'npc_elena',
+      name: '防具職人エレナ',
+      gender: 'female',
+      firstPerson: '私',
+      role: 'armorer',
+      roleLabel: '防具屋・防具法衣職人',
+      specialtySlot: 'armor',
+      goalContributed: false,
+      freeText: {
+        lifeGoal: 'どんな過酷な戦場からも持ち主を生還させる守りの装束を編み出すこと',
+        growthStrategy: '魔物の毛皮・硬鱗と薬草染料を融合させた強靭な防具を研究する',
+        innateTraits: '面倒見が良く気さくな姉御肌で、冒険者の傷や装備の綻びを放っておけない',
+        specialtyAndConnections: '【王立施療院の防具納品担当 ＆ 薬草染料師の人脈】魔物の毛皮・硬鱗の加工と薬草知識に精通',
+      },
+      craftLevel: 1,
+      craftExp: 0,
+      nextCraftExp: 4500,
+      affection: 130,
+      trust: 40,
+      memoryLog: ['ギルド御用達の防具工房を一人で切り盛りしている。'],
+    },
+    {
+      id: 'npc_valeria',
+      name: '蒐集家ヴァレリア',
+      gender: 'female',
+      firstPerson: 'わたくし',
+      role: 'collector',
+      roleLabel: '装飾屋・宝飾古美術商',
+      specialtySlot: 'accessory',
+      goalContributed: false,
+      freeText: {
+        lifeGoal: '大陸中に散逸した古王国の秘宝と魔導装身具をすべて蒐集・鑑定すること',
+        growthStrategy: '稀少な宝玉や聖印・結晶核の魔力回路を解析し、眠れる力を引き出す',
+        innateTraits: '優雅で知的な貴婦人風の物腰だが、珍しい品を前にすると子供のように目を輝かせる',
+        specialtyAndConnections: '【旧市街の古美術サロン主宰 ＆ 貴族令嬢の情報網】古王国の紋章鑑定と上流階級の裏事情に明るい',
+      },
+      craftLevel: 1,
+      craftExp: 0,
+      nextCraftExp: 4500,
+      affection: 110,
+      trust: 30,
+      memoryLog: ['城塞都市の旧市街に私設の宝飾鑑定サロンを構えている。'],
+    },
+  ];
+}
+
+// キャラクター固有の「人生の目的」に紐づく特命ミッション生成（主人公Lvに応じてギリギリクリアできる難易度に設定）
+function buildPersonalMissionForNpc(npc, saveData) {
+  const lv = saveData.status.level;
+  const partySize = (saveData.party || []).length;
+  const tunedEnemyLevel = Math.max(1, lv + 1 + Math.floor(partySize * 0.5));
+  const goalText = npc.freeText?.lifeGoal || '自身の悲願を果たすこと';
+  const shortGoal = goalText.replace(/こと$/, '').slice(0, 24);
+
+  let guildId = 'subjugation';
+  let bossName = `${npc.name}の宿願を阻む守護獣`;
+  let archetype = 'balanced';
+  let step1Stat = 'agi';
+  let step2Stat = 'int';
+  let step3Stat = 'str';
+
+  if (npc.id === 'npc_garick') {
+    guildId = 'subjugation';
+    bossName = '溶岩窟の黒鉄喰らい・重装大トカゲ';
+    archetype = 'brute';
+    step1Stat = 'vit';
+    step2Stat = 'str';
+    step3Stat = 'str';
+  } else if (npc.id === 'npc_elena') {
+    guildId = 'exploration';
+    bossName = '霧の深淵を纏う銀鱗の巨蛇';
+    archetype = 'agile';
+    step1Stat = 'agi';
+    step2Stat = 'mnd';
+    step3Stat = 'agi';
+  } else if (npc.id === 'npc_valeria') {
+    guildId = 'exploration';
+    bossName = '封じられた王墓の魔導自動人形';
+    archetype = 'caster';
+    step1Stat = 'int';
+    step2Stat = 'luk';
+    step3Stat = 'mnd';
+  } else {
+    const role = npc.combatRole || 'striker';
+    if (role === 'caster' || role === 'healer') {
+      guildId = 'exploration';
+      bossName = '禁呪の残滓を宿す古の怨霊騎士';
+      archetype = 'caster';
+      step1Stat = 'int';
+      step2Stat = 'mnd';
+      step3Stat = 'mnd';
+    } else if (role === 'scout') {
+      guildId = 'mediation';
+      bossName = '裏社会の追っ手・影狩りの頭目';
+      archetype = 'agile';
+      step1Stat = 'agi';
+      step2Stat = 'luk';
+      step3Stat = 'agi';
+    } else if (role === 'tank') {
+      guildId = 'commerce';
+      bossName = '街道を封鎖する狂乱の重装巨兵';
+      archetype = 'brute';
+      step1Stat = 'vit';
+      step2Stat = 'str';
+      step3Stat = 'vit';
+    } else {
+      guildId = 'subjugation';
+      bossName = '因縁の黒鉄剣士・孤高の決闘者';
+      archetype = 'balanced';
+      step1Stat = 'agi';
+      step2Stat = 'str';
+      step3Stat = 'str';
+    }
+  }
+
+  const rewardYen = Math.round((8500 + lv * 2400) * 1.25);
+  const rewardExp = Math.round((75 + lv * 20) * 1.25);
+
+  return {
+    id: `personal_ms_${npc.id}`,
+    isPersonalMission: true,
+    targetNpcId: npc.id,
+    targetNpcName: npc.name,
+    guildId,
+    clientName: npc.name,
+    purpose: `${npc.name}の人生の目的「${goalText}」の実現に向けた決定的な一歩を共に切り拓く`,
+    clearCondition: `全3行程（ギリギリ難度）を踏破し、「${bossName}」を撃破する`,
+    battles: 3,
+    nights: 0,
+    enemyName: bossName,
+    archetype,
+    enemyLevel: tunedEnemyLevel,
+    isTightDifficulty: true,
+    rewardYen,
+    rewardExp,
+    rewardContrib: 45,
+    isFavored: true,
+    title: `【特命】${npc.name}の悲願『${shortGoal}…』`,
+    description: `${npc.name}が胸に秘める人生の目的「${goalText}」に貢献するための個人特命。相手の覚悟を試す厳しい試練となる。`,
+    steps: [
+      {
+        stepNumber: 1,
+        name: `第1行程：${npc.name}の目的に繋がる手掛かりの突破`,
+        desc: `${npc.name}の知見を頼りに、危険な前哨地帯を突破して目標地点への道を開く。`,
+        checkStat: step1Stat,
+        relatedPerson: npc.name,
+        isFinalBossStep: false,
+      },
+      {
+        stepNumber: 2,
+        name: `第2行程：試練の関門と覚悟の共有`,
+        desc: `目的達成を阻む過酷な環境と罠を潜り抜け、${npc.name}と背中を預け合う覚悟を固める。`,
+        checkStat: step2Stat,
+        relatedPerson: npc.name,
+        isFinalBossStep: false,
+      },
+      {
+        stepNumber: 3,
+        name: `第3行程：悲願の障壁「${bossName}」との死闘`,
+        desc: `${npc.name}の人生の目的に立ち塞がる最大の障壁を打ち破る決戦。`,
+        checkStat: step3Stat,
+        relatedPerson: bossName,
+        isFinalBossStep: true,
+      },
+    ],
+  };
+}
+
+// ============================================================================
+// 5. ワールド情勢＆ギルド掲示板ブループリント生成
+// ============================================================================
+function generateWorldEvent(scale, day) {
+  if (scale === 'major') {
+    const majors = [
+      {
+        id: 'maj_border_tension',
+        title: '北部国境の領主紛争と街道封鎖警報',
+        summary: '隣領との小競り合いにより護衛と鉄鉱石の需要が急増している。',
+        rewardMult: 1.2,
+      },
+      {
+        id: 'maj_ruins_awakening',
+        title: '古王国の地下封印層・大共鳴現象',
+        summary: '都市周辺の古代遺跡で魔力反応が高まり、調査依頼と魔導結晶の価値が上がっている。',
+        rewardMult: 1.22,
+      },
+      {
+        id: 'maj_merchant_guild_boom',
+        title: '大陸横断大隊商の城塞都市入港',
+        summary: '遠方からの商隊到着で街が活気づき、希少素材と護衛の報酬が引き上げられている。',
+        rewardMult: 1.18,
+      },
+      {
+        id: 'maj_beast_stampede',
+        title: '深緑の森・魔獣群の季節移動',
+        summary: '大型魔獣が街道付近まで降りてきており、討伐ギルドが緊急報奨金を積んでいる。',
+        rewardMult: 1.25,
+      },
+    ];
+    return { ...pickRandom(majors), startedDay: day };
+  }
+  const minors = [
+    { id: 'min_wolf', title: '北街道の灰狼出没増加', summary: '荷馬車を狙う狼の群れが報告されている。' },
+    { id: 'min_herb', title: '修道院の薬草収穫期', summary: '薬草採取と護衛の手が不足している。' },
+    { id: 'min_ore', title: '廃坑道での新鉱脈発見の噂', summary: '鍛冶師たちが良質な鉱石を求めている。' },
+    { id: 'min_rumor', title: '貴族街の密書紛失騒動', summary: '調停ギルドに極秘の捜索依頼が舞い込んでいる。' },
+    { id: 'min_rain', title: '長雨による旧水路の増水', summary: '地下水路の魔物たちが地上へ這い出している。' },
+  ];
+  return { ...pickRandom(minors), startedDay: day };
+}
+
+function buildMissionBlueprints(saveData) {
+  const lv = saveData.status.level;
+  const minor = saveData.worldEvents?.current?.minor || { title: '街道の警戒強化' };
+  const major = saveData.worldEvents?.current?.major || { rewardMult: 1.0 };
+  const mult = major.rewardMult || 1.0;
+
+  const blueprints = [
+    {
+      guildId: 'subjugation',
+      clientName: '街道守備隊・副官ガレン',
+      purpose: '北街道の通行を脅かす灰狼の群れを掃討し、交易路の安全を取り戻す',
+      clearCondition: '全2行程を踏破し、「灰狼の群れの頭目」を撃破する',
+      battles: 2,
+      nights: 0,
+      enemyName: '灰狼の群れの頭目',
+      archetype: 'agile',
+      enemyLevel: lv,
+      rewardYen: Math.round((5200 + lv * 1700) * mult),
+      rewardExp: 32 + lv * 8,
+      rewardContrib: 24,
+      title: '北街道の灰狼群れ掃討任務',
+      description: `${minor.title}の影響で街道へ降りてきた飢えた魔獣の群れを追い払い、荷馬車の通行安全を確保する。`,
+      steps: [
+        {
+          stepNumber: 1,
+          name: '第1行程：街道沿いの獣道と襲撃痕の追跡',
+          desc: '荷馬車の轍と狼の足跡を辿り、群れの潜伏地点を特定する。',
+          checkStat: 'agi',
+          relatedPerson: '街道守備隊の斥候',
+          isFinalBossStep: false,
+        },
+        {
+          stepNumber: 2,
+          name: '第2行程：灰狼の群れの頭目との決戦',
+          desc: '岩場に陣取る群れのボスを討ち取り、街道の安全を確保する。',
+          checkStat: 'str',
+          relatedPerson: '灰狼の群れの頭目',
+          isFinalBossStep: true,
+        },
+      ],
+    },
+    {
+      guildId: 'subjugation',
+      clientName: '鉱山組合親方・ドラン',
+      purpose: '閉鎖された旧鉄鉱山の奥底に巣食う岩肌の大トカゲを駆除する',
+      clearCondition: '全3行程を踏破し、「重装岩トカゲ・ベヒモス」を撃破する',
+      battles: 3,
+      nights: 0,
+      enemyName: '重装岩トカゲ・ベヒモス',
+      archetype: 'brute',
+      enemyLevel: lv + 1,
+      rewardYen: Math.round((8400 + lv * 2300) * mult),
+      rewardExp: 46 + lv * 11,
+      rewardContrib: 34,
+      title: '【3連戦】廃鉄鉱山深部の魔獣巣窟制圧',
+      description: '落盤の危険がある坑道を進み、採掘再開を阻む重装魔獣の巣窟を制圧する。',
+      steps: [
+        {
+          stepNumber: 1,
+          name: '第1行程：崩落坑道の突破と安全確保',
+          desc: '脆くなった支柱を見極めながら、地下第2層への竪坑を下る。',
+          checkStat: 'vit',
+          relatedPerson: '鉱山組合の案内人',
+          isFinalBossStep: false,
+        },
+        {
+          stepNumber: 2,
+          name: '第2行程：地底湖の縄張り突破',
+          desc: '暗闇に潜む幼体たちの警戒網を潜り抜け、最奥の巣穴へ迫る。',
+          checkStat: 'agi',
+          relatedPerson: '坑道の見張り役',
+          isFinalBossStep: false,
+        },
+        {
+          stepNumber: 3,
+          name: '第3行程：重装岩トカゲ・ベヒモスとの決戦',
+          desc: '硬い外皮を持つ主を打ち倒し、鉱山の安全を証明する。',
+          checkStat: 'str',
+          relatedPerson: '重装岩トカゲ・ベヒモス',
+          isFinalBossStep: true,
+        },
+      ],
+    },
+    {
+      guildId: 'exploration',
+      clientName: '王立古文書館・書記官ミレーユ',
+      purpose: '旧王都地下水路の奥で観測された魔導反応の正体を解明する',
+      clearCondition: '全2行程を踏破し、「水路の古代魔導スライム核」を撃破する',
+      battles: 2,
+      nights: 0,
+      enemyName: '古代魔導スライム核',
+      archetype: 'caster',
+      enemyLevel: lv,
+      rewardYen: Math.round((5600 + lv * 1800) * mult),
+      rewardExp: 34 + lv * 8,
+      rewardContrib: 25,
+      title: '旧王都地下水路の魔導反応調査',
+      description: '石造水路の奥に眠る古代の魔導装置と、それに引き寄せられた魔導生物を調査する。',
+      steps: [
+        {
+          stepNumber: 1,
+          name: '第1行程：古代水門の紋章解読',
+          desc: '錆びついた水門の術式を解き、封印区画への水路を開く。',
+          checkStat: 'int',
+          relatedPerson: '古文書館の調査助手',
+          isFinalBossStep: false,
+        },
+        {
+          stepNumber: 2,
+          name: '第2行程：古代魔導スライム核との決戦',
+          desc: '魔力を吸収して肥大化した変異体を鎮圧し、魔導石板を回収する。',
+          checkStat: 'mnd',
+          relatedPerson: '古代魔導スライム核',
+          isFinalBossStep: true,
+        },
+      ],
+    },
+    {
+      guildId: 'exploration',
+      clientName: '辺境測量士・オーウェン',
+      purpose: '霧の渓谷に現れた古代神殿跡の内部構造を測量し遺物を持ち帰る',
+      clearCondition: '全3行程を踏破し、「神殿の古代石像衛士」を撃破する',
+      battles: 3,
+      nights: 0,
+      enemyName: '神殿の古代石像衛士',
+      archetype: 'balanced',
+      enemyLevel: lv + 1,
+      rewardYen: Math.round((8800 + lv * 2400) * mult),
+      rewardExp: 48 + lv * 11,
+      rewardContrib: 35,
+      title: '霧の渓谷・古代神殿跡踏破調査',
+      description: '濃霧に包まれた渓谷の奥で発見された未踏神殿の罠を解除し、最深部の祭壇を調査する。',
+      steps: [
+        {
+          stepNumber: 1,
+          name: '第1行程：濃霧の断崖ルートの踏破',
+          desc: '視界の悪い崖道を慎重に進み、神殿の正面回廊へ到達する。',
+          checkStat: 'luk',
+          relatedPerson: '測量士の従者',
+          isFinalBossStep: false,
+        },
+        {
+          stepNumber: 2,
+          name: '第2行程：回廊の古代仕掛け罠の解除',
+          desc: '床板の圧力仕掛けと魔導矢の罠を見破り、祭壇の扉を開く。',
+          checkStat: 'int',
+          relatedPerson: '現地の案内人',
+          isFinalBossStep: false,
+        },
+        {
+          stepNumber: 3,
+          name: '第3行程：神殿の古代石像衛士との決戦',
+          desc: '侵入者を排除すべく起動した守護石像を打ち砕く。',
+          checkStat: 'mnd',
+          relatedPerson: '神殿の古代石像衛士',
+          isFinalBossStep: true,
+        },
+      ],
+    },
+    {
+      guildId: 'commerce',
+      clientName: '修道院薬草園長・シスターアンナ',
+      purpose: '城塞都市の施療院へ届ける希少薬草と香辛料の輸送馬車を護衛する',
+      clearCondition: '全2行程を踏破し、「街道の追いはぎ頭目」を撃破する',
+      battles: 2,
+      nights: 0,
+      enemyName: '街道の追いはぎ頭目',
+      archetype: 'agile',
+      enemyLevel: lv,
+      rewardYen: Math.round((6200 + lv * 1900) * mult),
+      rewardExp: 34 + lv * 8,
+      rewardContrib: 25,
+      title: '施療院向け希少薬草隊商の護衛',
+      description: '高値で取引される薬草荷馬車を狙う野盗団の襲撃を退け、無事に都市門まで送り届ける。',
+      steps: [
+        {
+          stepNumber: 1,
+          name: '第1行程：林道での待ち伏せ警戒と迂回',
+          desc: '倒木で塞がれた本道を避け、馬車が通れる迂回路を素早く確保する。',
+          checkStat: 'luk',
+          relatedPerson: '隊商の御者親方',
+          isFinalBossStep: false,
+        },
+        {
+          stepNumber: 2,
+          name: '第2行程：街道の追いはぎ頭目との決戦',
+          desc: '荷馬車に迫る野盗団の頭目を撃退し、積荷を無傷で守り抜く。',
+          checkStat: 'str',
+          relatedPerson: '街道の追いはぎ頭目',
+          isFinalBossStep: true,
+        },
+      ],
+    },
+    {
+      guildId: 'commerce',
+      clientName: '豪商マルコ・ヴェネツィア',
+      purpose: '関税の抜け道を通る緊急物資キャラバンを護衛し期日内に納品する',
+      clearCondition: '全3行程を踏破し、「雇われの黒鉄傭兵隊長」を撃破する',
+      battles: 3,
+      nights: 0,
+      enemyName: '雇われの黒鉄傭兵隊長',
+      archetype: 'brute',
+      enemyLevel: lv + 1,
+      rewardYen: Math.round((9200 + lv * 2500) * mult),
+      rewardExp: 48 + lv * 11,
+      rewardContrib: 35,
+      title: '緊急物資キャラバンの峠越え護衛',
+      description: '商売敵が放った妨害部隊を退け、悪天候の峠道を越えて高級織物と鉱石を届ける。',
+      steps: [
+        {
+          stepNumber: 1,
+          name: '第1行程：ぬかるむ峠道の車軸整備と誘導',
+          desc: '悪路で立ち往生しかけた荷馬車を引き上げ、隊列を維持する。',
+          checkStat: 'vit',
+          relatedPerson: 'キャラバンの護衛長',
+          isFinalBossStep: false,
+        },
+        {
+          stepNumber: 2,
+          name: '第2行程：関所検問での交渉と書類通過',
+          desc: '厳しい検問官を納得させ、足止めを受けずに峠の関所を通過する。',
+          checkStat: 'mnd',
+          relatedPerson: '峠の関所役人',
+          isFinalBossStep: false,
+        },
+        {
+          stepNumber: 3,
+          name: '第3行程：雇われの黒鉄傭兵隊長との決戦',
+          desc: '峠の出口で待ち構えていた妨害傭兵団の隊長を打ち破る。',
+          checkStat: 'str',
+          relatedPerson: '雇われの黒鉄傭兵隊長',
+          isFinalBossStep: true,
+        },
+      ],
+    },
+    {
+      guildId: 'mediation',
+      clientName: '匿名依頼人（封蝋の使者）',
+      purpose: '対立する二大貴族間の停戦密書を運び、取引を妨害する暗殺者を排除する',
+      clearCondition: '全2行程を踏破し、「闇ギルドの影刃」を撃破する',
+      battles: 2,
+      nights: 0,
+      enemyName: '闇ギルドの影刃',
+      archetype: 'agile',
+      enemyLevel: lv,
+      rewardYen: Math.round((6400 + lv * 1950) * mult),
+      rewardExp: 35 + lv * 9,
+      rewardContrib: 26,
+      title: '貴族間の停戦密書運搬と密偵排除',
+      description: '旧市街の礼拝堂で行われる秘密会談の安全を確保し、紛争継続を企む刺客を退ける。',
+      steps: [
+        {
+          stepNumber: 1,
+          name: '第1行程：旧市街の尾行撒きと暗号確認',
+          desc: '路地裏の監視の目を欺き、正規の合言葉で密書の受け渡しを行う。',
+          checkStat: 'agi',
+          relatedPerson: '貴族家の執事',
+          isFinalBossStep: false,
+        },
+        {
+          stepNumber: 2,
+          name: '第2行程：闇ギルドの影刃との決戦',
+          desc: '礼拝堂の屋根裏から襲いかかる暗殺者を返り討ちにする。',
+          checkStat: 'luk',
+          relatedPerson: '闇ギルドの影刃',
+          isFinalBossStep: true,
+        },
+      ],
+    },
+    {
+      guildId: 'mediation',
+      clientName: '城塞都市・治安判事代理',
+      purpose: '偽造通行手形を流通させる裏組織の拠点を突き止め首謀者を制圧する',
+      clearCondition: '全3行程を踏破し、「仮面の裏組織幹部」を撃破する',
+      battles: 3,
+      nights: 0,
+      enemyName: '仮面の裏組織幹部',
+      archetype: 'caster',
+      enemyLevel: lv + 1,
+      rewardYen: Math.round((9500 + lv * 2550) * mult),
+      rewardExp: 50 + lv * 12,
+      rewardContrib: 36,
+      title: '偽造手形シンジケートの地下アジト制圧',
+      description: '表沙汰にできない治安維持の極秘任務。地下酒場の奥に隠された秘密工房を制圧する。',
+      steps: [
+        {
+          stepNumber: 1,
+          name: '第1行程：裏酒場での情報聞き込みと潜入',
+          desc: '警戒心の強い情報屋から合言葉を聞き出し、地下通路へ潜り込む。',
+          checkStat: 'mnd',
+          relatedPerson: '裏路地の情報屋',
+          isFinalBossStep: false,
+        },
+        {
+          stepNumber: 2,
+          name: '第2行程：隠蔽された偽造工房の証拠確保',
+          desc: '証拠隠滅を図る見張りたちを制圧し、偽造原版を押収する。',
+          checkStat: 'int',
+          relatedPerson: '見張りの用心棒',
+          isFinalBossStep: false,
+        },
+        {
+          stepNumber: 3,
+          name: '第3行程：仮面の裏組織幹部との決戦',
+          desc: '呪術を操る組織の幹部を打ち倒し、事件を闇のうちに解決する。',
+          checkStat: 'agi',
+          relatedPerson: '仮面の裏組織幹部',
+          isFinalBossStep: true,
+        },
+      ],
+    },
+  ];
+
+  return blueprints.map((bp, idx) => ({
+    id: `ms_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+    ...bp,
+  }));
+}
+
+// ============================================================================
+// 6. セーブデータ検証・装備補正・パーティオート戦闘エンジン
+// ============================================================================
+function sanitizeSaveData(raw) {
+  if (!raw || typeof raw !== 'object' || raw.version !== 4) return null;
+  if (!raw.profile || typeof raw.profile.name !== 'string') return null;
+  const cloned = safeClone(raw);
+  if (!cloned.tactics) {
+    cloned.tactics = {
+      priority: 'balanced',
+      conserveRatio: 0.15,
+      healThreshold: 0.55,
+      retreatHpThreshold: 0.18,
+    };
+  }
+  if (!cloned.talkHistories || typeof cloned.talkHistories !== 'object') {
+    cloned.talkHistories = {};
+  }
+  if (cloned.escortCompanion === undefined) {
+    cloned.escortCompanion = null;
+  }
+  if (!cloned.profile.stance) cloned.profile.stance = 'balanced';
+  if (!cloned.profile.freeText) {
+    cloned.profile.freeText = {
+      lifeGoal: '辺境から名を上げる',
+      growthStrategy: '堅実に生き延びる',
+      innateTraits: '観察眼に優れる',
+      specialtyAndConnections: pickRandomSpecialtyConnection(),
+    };
+  }
+  if (!cloned.profile.freeText.specialtyAndConnections) {
+    cloned.profile.freeText.specialtyAndConnections =
+      '【駆け出しの観察眼】街の掲示板の傾向と旅人たちの噂話を拾い集めるのが得意';
+  }
+  if (Array.isArray(cloned.party)) {
+    cloned.party = cloned.party.map((m) => ({
+      ...m,
+      stance: m.stance || 'balanced',
+      goalContributed: m.goalContributed !== undefined ? m.goalContributed : true,
+      freeText: {
+        ...m.freeText,
+        specialtyAndConnections: m.freeText?.specialtyAndConnections || pickRandomSpecialtyConnection(),
+      },
+      equippedActiveIds: Array.isArray(m.equippedActiveIds)
+        ? m.equippedActiveIds.slice(0, 2)
+        : (m.activeSkills || []).slice(0, 2).map((s) => s.id),
+      equippedPassiveIds: Array.isArray(m.equippedPassiveIds)
+        ? m.equippedPassiveIds.slice(0, 2)
+        : (m.passiveSkills || []).slice(0, 2).map((p) => p.id),
+    }));
+  }
+  if (Array.isArray(cloned.tavernCandidates)) {
+    cloned.tavernCandidates = cloned.tavernCandidates.map((c) => ({
+      ...c,
+      goalContributed: Boolean(c.goalContributed),
+      freeText: {
+        ...c.freeText,
+        specialtyAndConnections: c.freeText?.specialtyAndConnections || pickRandomSpecialtyConnection(),
+      },
+    }));
+  }
+  if (Array.isArray(cloned.npcs)) {
+    cloned.npcs = cloned.npcs.map((n) => ({
+      ...n,
+      goalContributed: Boolean(n.goalContributed),
+      freeText: {
+        ...n.freeText,
+        specialtyAndConnections:
+          n.freeText?.specialtyAndConnections ||
+          (n.id === 'npc_garick'
+            ? '【王都鍛冶組合の古参顔役 ＆ 鉱山師の酒仲間】希少鉱石の産地と武器の鍛造癖を瞬時に見抜く'
+            : n.id === 'npc_elena'
+            ? '【王立施療院の防具納品担当 ＆ 薬草染料師の人脈】魔物の毛皮・硬鱗の加工と薬草知識に精通'
+            : '【旧市街の古美術サロン主宰 ＆ 貴族令嬢の情報網】古王国の紋章鑑定と上流階級の裏事情に明るい'),
+      },
+    }));
+  }
+  if (!Array.isArray(cloned.boardMissions) || cloned.boardMissions.length < 8) {
+    cloned.boardMissions = buildMissionBlueprints(cloned);
+  }
+  return cloned;
+}
+
+function getEffectiveAttributes(saveData) {
+  const base = { ...(saveData?.status?.attributes || { str: 10, vit: 10, agi: 10, int: 10, mnd: 10, luk: 10 }) };
+  const eqs = saveData?.equipments || {};
+  ['weapon', 'armor', 'accessory'].forEach((slot) => {
+    const eq = eqs[slot];
+    if (!eq) return;
+    const mult = 1 + (eq.enhanceBonusRatio || (eq.enhanceLevel || 0) * 0.12);
+    Object.keys(STAT_META).forEach((k) => {
+      base[k] += Math.round((eq.stats?.[k] || 0) * mult);
+    });
+  });
+
+  const equippedPassives = (saveData?.skills?.passive || []).filter((p) =>
+    (saveData?.skills?.equippedPassiveIds || []).includes(p.id)
+  );
+  equippedPassives.forEach((p) => {
+    const val = (p.passiveValue || 2) + Math.floor(((p.masteryLevel || 1) - 1) * 0.5);
+    if (p.passiveType === 'stat_boost_phys') {
+      base.str += val;
+      base.vit += val;
+    } else if (p.passiveType === 'stat_boost_magic') {
+      base.int += val;
+      base.mnd += val;
+    } else if (p.passiveType === 'stat_boost_agile') {
+      base.agi += val;
+      base.luk += val;
+    }
+  });
+
+  const dailyBuff = saveData?.worldState?.activeDailyBuff;
+  if (dailyBuff === 'royal_grace') {
+    Object.keys(STAT_META).forEach((k) => {
+      base[k] = Math.round(base[k] * 1.06);
+    });
+  }
+  return base;
+}
+
+function getMemberEffectiveAttributes(member) {
+  const base = { ...(member.attributes || { str: 10, vit: 10, agi: 10, int: 10, mnd: 10, luk: 10 }) };
+  ['weapon', 'armor', 'accessory'].forEach((slot) => {
+    const eq = member.equipments?.[slot];
+    if (!eq) return;
+    const mult = 1 + (eq.enhanceBonusRatio || (eq.enhanceLevel || 0) * 0.12);
+    Object.keys(STAT_META).forEach((k) => {
+      base[k] += Math.round((eq.stats?.[k] || 0) * mult);
+    });
+  });
+  const equippedPassives = (member.passiveSkills || []).filter((p) =>
+    (member.equippedPassiveIds || []).includes(p.id)
+  );
+  equippedPassives.forEach((p) => {
+    const val = p.passiveValue || 2;
+    if (p.passiveType === 'stat_boost_phys') {
+      base.str += val;
+      base.vit += val;
+    } else if (p.passiveType === 'stat_boost_magic') {
+      base.int += val;
+      base.mnd += val;
+    } else if (p.passiveType === 'stat_boost_agile') {
+      base.agi += val;
+      base.luk += val;
+    }
+  });
+  return base;
+}
+
+// ============================================================================
+// 戦闘チャット用の多彩なセリフ生成ヘルパー（マンネリ防止バンク）
+// ============================================================================
+function toFullWidthDigits(num) {
+  return String(num).replace(/[0-9]/g, (s) => String.fromCharCode(s.charCodeAt(0) + 0xfee0));
+}
+
+function pickUniqueLine(pool, lastUsedMap, key) {
+  if (!Array.isArray(pool) || pool.length === 0) return '';
+  if (pool.length === 1) return pool[0];
+  const prev = lastUsedMap[key];
+  const filtered = pool.filter((item) => item !== prev);
+  const chosen = filtered[Math.floor(Math.random() * filtered.length)];
+  lastUsedMap[key] = chosen;
+  return chosen;
+}
+
+function buildAllyAttackDialogue(unit, skill, isCrit, lastUsedMap) {
+  const fp = unit.firstPerson || (unit.gender === 'male' ? '俺' : '私');
+  const role = unit.isPlayer ? 'player' : unit.combatRole || 'striker';
+
+  if (isCrit) {
+    const critLines = [
+      `手応えあり！ 芯を捉えたぞ！`,
+      `見切った！ そこが急所だっ！`,
+      `会心の一撃だ、吹き飛びなっ！`,
+      `この一撃で流れを掴む……はぁぁっ！`,
+      `甘いぞ！ 防御の隙間は見えていた！`,
+      `よし、完璧なタイミングだ！`,
+      `容赦はしない……これで決めるっ！`,
+      `狙い通り！ 一気に押し切るぞ！`,
+    ];
+    return pickUniqueLine(critLines, lastUsedMap, `${unit.id}_crit`);
+  }
+
+  if (skill) {
+    if (skill.category === 'magic') {
+      const magicLines = [
+        `魔力よ集え……《${skill.name}》！ 貫けっ！`,
+        `術式展開！ この一撃で焼き払う！`,
+        `逃がさないよ、魔導の奔流をくらえっ！`,
+        `集中しろ、${fp}の魔力を今ここに解き放つ！`,
+        `距離は十分……《${skill.name}》で仕留める！`,
+        `星辰の輝きよ、敵を討つ刃となれ！`,
+        `詠唱完了！ まとめて吹き飛ばしてやるっ！`,
+        `隙だらけだよ、そのまま受け止めな！`,
+      ];
+      return pickUniqueLine(magicLines, lastUsedMap, `${unit.id}_mag`);
+    }
+
+    const skillLinesByRole = {
+      tank: [
+        `前線は${fp}が支える！ 吹き飛びなっ！`,
+        `重い一撃をくれてやる、覚悟しろ！`,
+        `仲間には指一本触れさせん……はぁっ！`,
+        `鉄壁の構えからの反撃だ、受け止めろ！`,
+      ],
+      scout: [
+        `死角からいただくよ……そこだっ！`,
+        `動きが読めたよ、急所を射抜く！`,
+        `風より速く駆け抜ける……くらえっ！`,
+        `隙を見せたのが運の尽きだね！`,
+      ],
+      healer: [
+        `邪悪なる気配よ、聖光に還りなさい！`,
+        `迷いはありません……今、打ち払います！`,
+        `みんなを守るためにも、${fp}が道を拓きます！`,
+        `祈りと共に放つ一撃、受けなさい！`,
+      ],
+    };
+
+    const commonSkillLines = [
+      `先手必勝！ これでもくらえっ！`,
+      `隙ありだ！ 《${skill.name}》で切り裂く！`,
+      `この技で一気に畳み掛けるぞっ！`,
+      `踏み込みは十分……はぁぁっ！`,
+      `呼吸は整った、${fp}の全力を受けろ！`,
+      `ここが勝負どころだ、押し切るぞ！`,
+      `見切れるものなら見切ってみろっ！`,
+      `鋭く、深く……この一閃で仕留める！`,
+      ...(skillLinesByRole[role] || []),
+    ];
+    return pickUniqueLine(commonSkillLines, lastUsedMap, `${unit.id}_skill`);
+  }
+
+  const basicLines = [
+    `やってやるぜ！`,
+    `そこだっ！`,
+    `はぁっ！ 隙ありだ！`,
+    `まだまだ攻め手は緩めないぞ！`,
+    `この一撃で牽制する！`,
+    `動きが鈍いぞ、くらえっ！`,
+    `落ち着いていこう、次は${fp}の番だ！`,
+    `手加減はなしだ、行くぞっ！`,
+    `好機は見逃さない！`,
+    `正面から打ち破ってやる！`,
+  ];
+  return pickUniqueLine(basicLines, lastUsedMap, `${unit.id}_basic`);
+}
+
+function buildAllySupportDialogue(unit, targetUnit, skill, lastUsedMap) {
+  const fp = unit.firstPerson || '私';
+  const isSelf = unit.id === targetUnit.id;
+  if (isSelf) {
+    const selfLines = [
+      `呼吸を整えて……まだ倒れるわけにはいかない！`,
+      `傷は浅い、${fp}自身で立て直す！`,
+      `ふぅ……これでまだ前線を維持できるぞ！`,
+      `焦るな、まずは自分の傷を癒やす！`,
+    ];
+    return pickUniqueLine(selfLines, lastUsedMap, `${unit.id}_selfheal`);
+  }
+  const allyHealLines = [
+    `${targetUnit.name}、今すぐ癒やす！ 持ちこたえて！`,
+    `傷は${fp}が塞ぐよ、前線を頼んだ！`,
+    `聖なる光よ、${targetUnit.name}に活力を！`,
+    `無理は禁物だよ、${targetUnit.name}！ これで楽になるはず！`,
+    `後ろは任せて！ すぐに態勢を立て直そう！`,
+  ];
+  return pickUniqueLine(allyHealLines, lastUsedMap, `${unit.id}_allyheal`);
+}
+
+function buildAllyEvadeDialogue(unit, lastUsedMap) {
+  const fp = unit.firstPerson || '俺';
+  const evadeLines = [
+    `くっ！ 危ないところだった！`,
+    `遅いっ、その軌道は見切っている！`,
+    `ふぅ、紙一重だったな……！`,
+    `そんな大振り、${fp}に当たるものか！`,
+    `危なっ……！ 次はこっちの番だ！`,
+    `読めていたぞ！ 空振りに終わったな！`,
+    `ほらよ、かすりもしないぜ！`,
+    `冷静に捌けばどうということはない！`,
+    `うわっ、冷や汗が出た……でも無傷だ！`,
+    `見切りは十分、反撃の隙をもらったぞ！`,
+  ];
+  return pickUniqueLine(evadeLines, lastUsedMap, `${unit.id}_evade`);
+}
+
+function buildAllyHitDialogue(unit, lastUsedMap) {
+  const fp = unit.firstPerson || '俺';
+  const hitLines = [
+    `ぐっ……やりおるな！`,
+    `くそっ、重たい一撃だ……だがまだ戦える！`,
+    `いたた……少し油断したか！`,
+    `ちっ、掠めたか……${fp}はまだ倒れんぞ！`,
+    `くっ……この程度で膝はつかない！`,
+    `ぐはっ……なかなか骨のある奴だ！`,
+  ];
+  return pickUniqueLine(hitLines, lastUsedMap, `${unit.id}_hit`);
+}
+
+function buildCompanionCommentDialogue(commenter, subjectUnit, situation, lastUsedMap) {
+  const tName = subjectUnit.name;
+  if (situation === 'ally_hurt') {
+    const hurtComments = [
+      `${tName}！ 大丈夫！？ 無理はしないで！`,
+      `おい${tName}、しっかりしろ！ まだ倒れるなよ！`,
+      `${tName}、傷は深いか！？ いつでも援護に回るぞ！`,
+      `くっ、${tName}が狙われたか！ 持ちこたえてくれ！`,
+      `${tName}！ 呼吸を整えて、後ろは任せてくれ！`,
+      `大丈夫か${tName}！？ すぐに体勢を立て直そう！`,
+      `${tName}、深追いは禁物だ！ 様子を見よう！`,
+    ];
+    return pickUniqueLine(hurtComments, lastUsedMap, `${commenter.id}_comment_hurt`);
+  }
+  const cheerComments = [
+    `すごいよ${tName}！ 今の完璧だった！`,
+    `ナイスだ${tName}！ その調子で押し切ろう！`,
+    `見事な一撃だ、${tName}！ 流れはこっちにあるぞ！`,
+    `さすがだね${tName}、頼りになるよ！`,
+    `いいぞ${tName}！ 敵が怯んでいる、畳み掛けよう！`,
+  ];
+  return pickUniqueLine(cheerComments, lastUsedMap, `${commenter.id}_comment_cheer`);
+}
+
+function buildEnemyDialogue(enemy, useMagic, lastUsedMap) {
+  const eName = enemy.name || '魔獣';
+  const isHumanoid = /頭目|隊長|剣士|幹部|影刃|傭兵|暗殺|追っ手/.test(eName);
+  const isConstructOrUndead = /石像|人形|スライム|怨霊/.test(eName);
+
+  if (isHumanoid) {
+    const humanLines = useMagic
+      ? [
+          `呪いの術式を味わうがいい……消え失せろ！`,
+          `愚かな冒険者め、魔導の業火に焼かれろ！`,
+          `貴様らの命運もここまでだ……ハハハッ！`,
+        ]
+      : [
+          `小癪な連中め、まとめて叩き斬ってくれる！`,
+          `そこをどけっ！ 俺たちの邪魔をするな！`,
+          `ふん、いい度胸だがここまでだ！`,
+          `くらえっ、容赦はしねぇぞ！`,
+          `甘いんだよ、その程度の構えではな！`,
+        ];
+    return pickUniqueLine(humanLines, lastUsedMap, `enemy_human`);
+  }
+
+  if (isConstructOrUndead) {
+    const constructLines = [
+      `侵入者……排除スル……！`,
+      `……オオォォォ……！`,
+      `魔力充填……標的ヲ粉砕スル……！`,
+      `立ち去れ……ここより先は禁域だ……！`,
+    ];
+    return pickUniqueLine(constructLines, lastUsedMap, `enemy_construct`);
+  }
+
+  const beastLines = useMagic
+    ? [
+        `グオオオォォッ！！（魔力の奔流が渦巻く！）`,
+        `ギシャァァァッ！！`,
+        `グルルル……ガァァァッ！！`,
+      ]
+    : [
+        `グオー！`,
+        `ゲギャギャ！`,
+        `グルルル……ガァッ！`,
+        `ギシャァッ！`,
+        `ズオオオッ！`,
+        `ガウゥゥッ！`,
+      ];
+  return pickUniqueLine(beastLines, lastUsedMap, `enemy_beast`);
+}
+
+// パーティオート戦闘シミュレーション（非戦闘同行者は戦闘に参加しない・チャットイベント同時生成）
+function simulatePartyCombat(saveData, enemySpec, isBoss = false) {
+  const pAttr = getEffectiveAttributes(saveData);
+  const tactics = saveData.tactics || {
+    priority: 'balanced',
+    conserveRatio: 0.15,
+    healThreshold: 0.55,
+    retreatHpThreshold: 0.18,
+  };
+  const condRegenMult = CONDITION_META[saveData.status.condition]?.regenMult || 1.0;
+  const moodCrit = MOOD_META[saveData.status.mood]?.critBonus || 0;
+  const dailyBuff = saveData.worldState?.activeDailyBuff;
+
+  const pActiveSkills = (saveData.skills?.active || []).filter((s) =>
+    (saveData.skills?.equippedActiveIds || []).includes(s.id)
+  );
+
+  const allies = [
+    {
+      id: 'player',
+      name: saveData.profile.name,
+      gender: saveData.profile.gender || 'male',
+      firstPerson: saveData.profile.firstPerson || (saveData.profile.gender === 'male' ? '俺' : '私'),
+      combatRole: 'player',
+      isPlayer: true,
+      formation: saveData.profile.formation || 'middle',
+      stance: saveData.profile.stance || 'balanced',
+      trust: 1000,
+      attr: pAttr,
+      hp: saveData.status.resources.hp.current,
+      maxHp: saveData.status.resources.hp.max,
+      sp: saveData.status.resources.sp.current,
+      maxSp: saveData.status.resources.sp.max,
+      spRegen: Math.max(3, Math.round((saveData.status.resources.sp.regenPerTurn || 6) * condRegenMult)),
+      mp: saveData.status.resources.mp.current,
+      maxMp: saveData.status.resources.mp.max,
+      mpRegen: Math.max(3, Math.round((saveData.status.resources.mp.regenPerTurn || 6) * condRegenMult)),
+      skills: pActiveSkills,
+      undyingUsed: false,
+    },
+    ...(saveData.party || []).map((m) => ({
+      id: m.id,
+      name: m.name,
+      gender: m.gender || 'female',
+      firstPerson: m.firstPerson || '私',
+      combatRole: m.combatRole || 'striker',
+      isPlayer: false,
+      formation: m.formation || 'front',
+      stance: m.stance || 'balanced',
+      trust: m.trust || 20,
+      attr: getMemberEffectiveAttributes(m),
+      hp: m.resources.hp.current,
+      maxHp: m.resources.hp.max,
+      sp: m.resources.sp.current,
+      maxSp: m.resources.sp.max,
+      spRegen: m.resources.sp.regenPerTurn || 5,
+      mp: m.resources.mp.current,
+      maxMp: m.resources.mp.max,
+      mpRegen: m.resources.mp.regenPerTurn || 5,
+      skills: (m.activeSkills || []).filter((s) => (m.equippedActiveIds || []).includes(s.id)),
+      undyingUsed: false,
+    })),
+  ];
+
+  const eLv = enemySpec.level || 1;
+  const bossMult = isBoss ? 1.45 : 1.0;
+  const tightMult = enemySpec.isTightDifficulty ? 1.24 : 1.0;
+  const eMaxHp = Math.round((58 + eLv * 24 + (allies.length - 1) * (18 + eLv * 8)) * bossMult * tightMult);
+  const enemy = {
+    name: enemySpec.name,
+    level: eLv,
+    archetype: enemySpec.archetype || 'balanced',
+    isBoss,
+    hp: eMaxHp,
+    maxHp: eMaxHp,
+    atk: Math.round((11 + eLv * 3.1) * (isBoss ? 1.22 : 1.0) * (enemySpec.isTightDifficulty ? 1.15 : 1.0)),
+    mag: Math.round((10 + eLv * 3.0) * (isBoss ? 1.22 : 1.0) * (enemySpec.isTightDifficulty ? 1.15 : 1.0)),
+    agi: 8 + eLv * 2,
+    def: 4 + Math.round(eLv * 1.4 * (enemySpec.isTightDifficulty ? 1.12 : 1.0)),
+  };
+
+  const logs = [];
+  const chatEvents = [];
+  const keyMoments = [];
+  const lastUsedDialogueMap = {};
+  let turn = 0;
+  // 決着（勝利・撤退・全滅）がつくまで null。ループ終了時に null なら時間切れ。
+  let outcome = null;
+  const tracker = { ...saveData.actionTracker };
+
+  const captureSnap = () => ({
+    enemyHp: enemy.hp,
+    enemyMaxHp: enemy.maxHp,
+    allies: allies.map((a) => ({ id: a.id, name: a.name, hp: a.hp, maxHp: a.maxHp })),
+  });
+
+  const pushChat = (evt) => {
+    chatEvents.push({
+      id: `ce_${chatEvents.length}_${Math.random().toString(36).slice(2, 6)}`,
+      ...evt,
+      snap: captureSnap(),
+    });
+  };
+
+  const tactMeta = TACTICS_PRIORITY_META[tactics.priority] || TACTICS_PRIORITY_META.balanced;
+  const formNames = allies.map((a) => `${a.name}[${FORMATION_META[a.formation].label}]`).join('・');
+  const escortNote = saveData.escortCompanion
+    ? `（※同行者「${saveData.escortCompanion.name}」は後方から戦況を見守っている）`
+    : '';
+  logs.push(`【開戦】作戦「${tactMeta.label}」／${formNames} が「${enemy.name}」(Lv.${enemy.level}) と対峙した！${escortNote}`);
+
+  pushChat({
+    type: 'narration',
+    text: `${enemy.name}と対峙した！`,
+  });
+
+  while (turn < 18) {
+    turn += 1;
+    const aliveAllies = allies.filter((a) => a.hp > 0);
+    if (aliveAllies.length === 0) {
+      outcome = 'defeat';
+      break;
+    }
+
+    pushChat({
+      type: 'turn',
+      text: `ターン${toFullWidthDigits(turn)}`,
+    });
+
+    const playerUnit = allies[0];
+    if (playerUnit.hp > 0 && playerUnit.hp / playerUnit.maxHp <= (tactics.retreatHpThreshold || 0.18) && turn >= 2) {
+      const retreatChance = 0.55 + (playerUnit.attr.agi - enemy.agi) * 0.015;
+      if (Math.random() < clamp(retreatChance, 0.3, 0.9)) {
+        outcome = 'retreat';
+        logs.push(`【撤退】${playerUnit.name}の生命力が危険域に達したため、パーティは戦略撤退を決断した！`);
+        pushChat({
+          type: 'narration',
+          text: `${playerUnit.name}たちは危険を察知し、戦略撤退を決断した！`,
+        });
+        pushChat({
+          type: 'ally_speech',
+          speaker: playerUnit.name,
+          text: `これ以上は危険だ……一度引くぞ、みんな！`,
+        });
+        break;
+      }
+    }
+
+    // 味方ターン
+    for (const unit of aliveAllies) {
+      if (enemy.hp <= 0) break;
+      unit.sp = Math.min(unit.maxSp, unit.sp + unit.spRegen);
+      unit.mp = Math.min(unit.maxMp, unit.mp + unit.mpRegen);
+
+      const fMeta = FORMATION_META[unit.formation] || FORMATION_META.middle;
+      const injuredAlly = aliveAllies
+        .filter((a) => a.hp / a.maxHp <= (tactics.healThreshold || 0.55))
+        .sort((a, b) => a.hp / a.maxHp - b.hp / b.maxHp)[0];
+
+      const healSkill = unit.skills.find((s) => s.category === 'support' && s.healAmount);
+      if (injuredAlly && healSkill && (healSkill.resourceType === 'mp' ? unit.mp >= healSkill.cost : unit.sp >= healSkill.cost)) {
+        if (healSkill.resourceType === 'mp') unit.mp -= healSkill.cost;
+        else unit.sp -= healSkill.cost;
+        const healVal = healSkill.healAmount + Math.round(unit.attr.mnd * 0.8);
+        injuredAlly.hp = Math.min(injuredAlly.maxHp, injuredAlly.hp + healVal);
+        logs.push(`T${turn}：${unit.name}は《${healSkill.name}》を唱え、${injuredAlly.name}のHPを ${healVal} 回復！`);
+
+        pushChat({
+          type: 'narration',
+          text: `${unit.name}の《${healSkill.name}》！`,
+        });
+        pushChat({
+          type: 'ally_speech',
+          speaker: unit.name,
+          text: buildAllySupportDialogue(unit, injuredAlly, healSkill, lastUsedDialogueMap),
+        });
+        pushChat({
+          type: 'damage',
+          variant: 'heal',
+          text: `${injuredAlly.name}のHPが${healVal}回復！（残HP ${injuredAlly.hp}/${injuredAlly.maxHp}）`,
+        });
+        continue;
+      }
+
+      const atkSkills = unit.skills.filter((s) => s.category !== 'support');
+      let chosenSkill = null;
+      const conserveLimit = unit.stance === 'conserve' || tactics.priority === 'conserve' ? 0.45 : tactics.conserveRatio || 0.15;
+      const preferSkill = unit.stance === 'aggressive' || tactics.priority === 'aggressive' ? 0.9 : 0.65;
+
+      if (atkSkills.length > 0 && Math.random() < preferSkill) {
+        for (const sk of atkSkills) {
+          const curRes = sk.resourceType === 'mp' ? unit.mp : unit.sp;
+          const maxRes = sk.resourceType === 'mp' ? unit.maxMp : unit.maxSp;
+          if (curRes >= sk.cost && (curRes - sk.cost) / Math.max(1, maxRes) >= conserveLimit * 0.5) {
+            chosenSkill = sk;
+            break;
+          }
+        }
+      }
+
+      let rawDmg = 0;
+      let actionLabel = '通常攻撃';
+      let chatActionTitle = `${unit.name}の攻撃！`;
+      let isMagic = false;
+
+      if (chosenSkill) {
+        if (chosenSkill.resourceType === 'mp') {
+          unit.mp -= chosenSkill.cost;
+          if (unit.isPlayer) tracker.magicSkillsUsed = (tracker.magicSkillsUsed || 0) + 1;
+        } else {
+          unit.sp -= chosenSkill.cost;
+          if (unit.isPlayer) tracker.physicalSkillsUsed = (tracker.physicalSkillsUsed || 0) + 1;
+        }
+        isMagic = chosenSkill.category === 'magic';
+        const baseStat = isMagic ? unit.attr.int * 1.45 + unit.attr.mnd * 0.4 : unit.attr.str * 1.4 + unit.attr.agi * 0.35;
+        const formMult = isMagic ? fMeta.rangedMult : fMeta.meleeMult;
+        const buffMult =
+          isMagic && dailyBuff === 'magic_boost' ? 1.12 : !isMagic && dailyBuff === 'phys_boost' ? 1.12 : 1.0;
+        rawDmg = Math.max(4, Math.round((baseStat * (chosenSkill.powerMultiplier || 1.4) * formMult * buffMult) - enemy.def * 0.6));
+        actionLabel = `《${chosenSkill.name}》`;
+        chatActionTitle = `${unit.name}の《${chosenSkill.name}》！`;
+      } else {
+        const useMagBasic = unit.attr.int > unit.attr.str * 1.3;
+        isMagic = useMagBasic;
+        const baseStat = useMagBasic ? unit.attr.int * 1.2 : unit.attr.str * 1.25;
+        const formMult = useMagBasic ? fMeta.rangedMult : fMeta.meleeMult;
+        rawDmg = Math.max(3, Math.round(baseStat * formMult - enemy.def * 0.65));
+        actionLabel = useMagBasic ? '魔力弾' : '武器攻撃';
+        chatActionTitle = `${unit.name}の${useMagBasic ? '魔力弾' : '攻撃'}！`;
+      }
+
+      const critChance = 0.08 + unit.attr.luk * 0.004 + (unit.isPlayer ? moodCrit * 0.01 : 0) + (dailyBuff === 'ambush_edge' ? 0.12 : 0);
+      const isCrit = Math.random() < critChance;
+      if (isCrit) rawDmg = Math.round(rawDmg * 1.45);
+
+      enemy.hp = Math.max(0, enemy.hp - rawDmg);
+      if (isCrit || chosenSkill) {
+        keyMoments.push(`${unit.name}の${isCrit ? '会心の' : ''}${actionLabel}（${rawDmg}ダメージ）`);
+      }
+      logs.push(
+        `T${turn}：${unit.name}の${actionLabel}！ ${isCrit ? '【会心】' : ''}${enemy.name}に ${rawDmg} ダメージ（残HP ${enemy.hp}/${enemy.maxHp}）`
+      );
+
+      pushChat({
+        type: 'narration',
+        text: chatActionTitle,
+      });
+      pushChat({
+        type: 'ally_speech',
+        speaker: unit.name,
+        text: buildAllyAttackDialogue(unit, chosenSkill, isCrit, lastUsedDialogueMap),
+      });
+      pushChat({
+        type: 'damage',
+        variant: isCrit ? 'crit' : 'hit',
+        text: `${isCrit ? '会心の一撃！ ' : ''}${enemy.name}に${rawDmg}ダメージ（残HP ${enemy.hp}/${enemy.maxHp}）`,
+      });
+
+      if (isCrit && enemy.hp > 0 && Math.random() < 0.65) {
+        const cheerPool = aliveAllies.filter((a) => a.id !== unit.id);
+        const cheerer = cheerPool.length > 0 ? pickRandom(cheerPool) : saveData.escortCompanion;
+        if (cheerer) {
+          pushChat({
+            type: 'ally_speech',
+            speaker: cheerer.name,
+            text: buildCompanionCommentDialogue(cheerer, unit, 'ally_cheer', lastUsedDialogueMap),
+          });
+        }
+      }
+
+      if (enemy.hp > 0 && !unit.isPlayer && unit.trust >= 150 && Math.random() < 0.25 + fMeta.comboBonus) {
+        const followDmg = Math.max(3, Math.round(playerUnit.attr.str * 0.7 + playerUnit.attr.agi * 0.4));
+        enemy.hp = Math.max(0, enemy.hp - followDmg);
+        keyMoments.push(`${unit.name}と${playerUnit.name}の連携追撃`);
+        logs.push(`　↳ 【連携追撃】${playerUnit.name}が息を合わせて斬り込み ${followDmg} 追加ダメージ！`);
+
+        pushChat({
+          type: 'narration',
+          text: `${playerUnit.name}の連携追撃！`,
+        });
+        pushChat({
+          type: 'ally_speech',
+          speaker: playerUnit.name,
+          text: `今だ、${unit.name}！ 息を合わせて畳み掛けるぞっ！`,
+        });
+        pushChat({
+          type: 'damage',
+          variant: 'crit',
+          text: `${enemy.name}に${followDmg}の追撃ダメージ！（残HP ${enemy.hp}/${enemy.maxHp}）`,
+        });
+      }
+    }
+
+    if (enemy.hp <= 0) {
+      outcome = 'victory';
+      logs.push(`【勝利】激闘の末、「${enemy.name}」を打ち倒した！`);
+      pushChat({
+        type: 'narration',
+        text: `${enemy.name}を打ち倒した！`,
+      });
+      const finisher = allies.find((a) => a.hp > 0) || allies[0];
+      pushChat({
+        type: 'ally_speech',
+        speaker: finisher.name,
+        text: `ふぅ……やったぞ！ 俺たちの勝利だ！`,
+      });
+      break;
+    }
+
+    // 敵ターン
+    const currentAlive = allies.filter((a) => a.hp > 0);
+    if (currentAlive.length === 0) {
+      outcome = 'defeat';
+      break;
+    }
+
+    const totalHate = currentAlive.reduce((sum, u) => sum + (FORMATION_META[u.formation]?.hateWeight || 1.0), 0);
+    let roll = Math.random() * totalHate;
+    let targetUnit = currentAlive[0];
+    for (const u of currentAlive) {
+      roll -= FORMATION_META[u.formation]?.hateWeight || 1.0;
+      if (roll <= 0) {
+        targetUnit = u;
+        break;
+      }
+    }
+
+    const useEnemyMag = enemy.archetype === 'caster' && Math.random() < 0.65;
+    pushChat({
+      type: 'narration',
+      text: `${enemy.name}の${useEnemyMag ? '魔導攻撃' : '攻撃'}！`,
+    });
+    pushChat({
+      type: 'enemy_speech',
+      speaker: enemy.name,
+      text: buildEnemyDialogue(enemy, useEnemyMag, lastUsedDialogueMap),
+    });
+
+    if (targetUnit.isPlayer && targetUnit.hp / targetUnit.maxHp < 0.45) {
+      const protector = currentAlive.find((u) => !u.isPlayer && u.trust >= 50 && u.hp / u.maxHp > 0.4);
+      if (protector && Math.random() < 0.35 + (FORMATION_META[protector.formation]?.coverBonus || 0)) {
+        keyMoments.push(`${protector.name}が身を挺して${targetUnit.name}を庇った`);
+        logs.push(`　↳ 【庇う】${protector.name}が身を挺して${targetUnit.name}の前に割り込んだ！`);
+        pushChat({
+          type: 'narration',
+          text: `${protector.name}が身を挺して${targetUnit.name}を庇った！`,
+        });
+        pushChat({
+          type: 'ally_speech',
+          speaker: protector.name,
+          text: `危ない、${targetUnit.name}！ ここは${protector.firstPerson || '私'}が受け止める！`,
+        });
+        targetUnit = protector;
+      }
+    }
+
+    const evadeChance = clamp(0.06 + (targetUnit.attr.agi - enemy.agi) * 0.012 + (FORMATION_META[targetUnit.formation]?.evadeBonus || 0) * 0.01, 0.04, 0.45);
+    if (Math.random() < evadeChance) {
+      if (targetUnit.isPlayer) tracker.evasions = (tracker.evasions || 0) + 1;
+      logs.push(`T${turn}：${enemy.name}の攻撃を${targetUnit.name}は紙一重で回避した！`);
+      pushChat({
+        type: 'damage',
+        variant: 'evade',
+        text: `${targetUnit.name}は紙一重で回避！`,
+      });
+      pushChat({
+        type: 'ally_speech',
+        speaker: targetUnit.name,
+        text: buildAllyEvadeDialogue(targetUnit, lastUsedDialogueMap),
+      });
+    } else {
+      const rawEnemyAtk = useEnemyMag ? enemy.mag : enemy.atk;
+      const mit = useEnemyMag ? targetUnit.attr.mnd * 0.55 : targetUnit.attr.vit * 0.6;
+      const dmg = Math.max(2, Math.round(rawEnemyAtk * (0.9 + Math.random() * 0.25) - mit));
+      targetUnit.hp = Math.max(0, targetUnit.hp - dmg);
+      if (targetUnit.isPlayer) tracker.damageTaken = (tracker.damageTaken || 0) + dmg;
+      logs.push(
+        `T${turn}：${enemy.name}の${useEnemyMag ? '魔導攻撃' : '強襲'}！ ${targetUnit.name}は ${dmg} ダメージを受けた（残HP ${targetUnit.hp}/${targetUnit.maxHp}）`
+      );
+
+      pushChat({
+        type: 'damage',
+        variant: 'enemy_hit',
+        text: `${targetUnit.name}に${dmg}のダメージ！（残HP ${targetUnit.hp}/${targetUnit.maxHp}）`,
+      });
+
+      const otherAllies = currentAlive.filter((a) => a.id !== targetUnit.id && a.hp > 0);
+      const commentCandidates = [
+        ...otherAllies,
+        ...(saveData.escortCompanion ? [saveData.escortCompanion] : []),
+      ];
+
+      if (commentCandidates.length > 0 && Math.random() < 0.72) {
+        const commenter = pickRandom(commentCandidates);
+        pushChat({
+          type: 'ally_speech',
+          speaker: commenter.name,
+          text: buildCompanionCommentDialogue(commenter, targetUnit, 'ally_hurt', lastUsedDialogueMap),
+        });
+      } else if (targetUnit.hp > 0 && Math.random() < 0.75) {
+        pushChat({
+          type: 'ally_speech',
+          speaker: targetUnit.name,
+          text: buildAllyHitDialogue(targetUnit, lastUsedDialogueMap),
+        });
+      }
+
+      if (targetUnit.isPlayer && targetUnit.hp === 0) {
+        const bondAlly = currentAlive.find((u) => !u.isPlayer && u.trust >= 500 && !u.undyingUsed);
+        if (bondAlly) {
+          bondAlly.undyingUsed = true;
+          targetUnit.hp = 1;
+          keyMoments.push(`${bondAlly.name}の呼びかけで${targetUnit.name}がHP1で踏みとどまった`);
+          logs.push(`　↳ 【不屈の絆】${bondAlly.name}の必死の呼びかけで${targetUnit.name}はHP1で踏みとどまった！`);
+          pushChat({
+            type: 'ally_speech',
+            speaker: bondAlly.name,
+            text: `諦めるな、${targetUnit.name}！！ まだ終わらせないっ！！`,
+          });
+          pushChat({
+            type: 'damage',
+            variant: 'heal',
+            text: `${targetUnit.name}は不屈の絆でHP1で踏みとどまった！（残HP 1/${targetUnit.maxHp}）`,
+          });
+        }
+      }
+    }
+
+    if (allies.every((a) => a.hp <= 0)) {
+      outcome = 'defeat';
+      logs.push(`【敗北】パーティ全員が力尽き、意識を失った……。`);
+      pushChat({
+        type: 'narration',
+        text: `パーティ全員が力尽き、意識を失った……`,
+      });
+      break;
+    }
+  }
+
+  // 規定ターン内に決着がつかなかった場合は、膠着状態からの撤退として扱う
+  if (outcome === null) {
+    outcome = 'retreat';
+    const leader = allies.find((a) => a.hp > 0) || allies[0];
+    logs.push(`【膠着】${turn}ターンに及ぶ攻防でも決着がつかず、パーティは態勢を立て直すため撤退した。`);
+    pushChat({
+      type: 'narration',
+      text: `決着がつかないまま${turn}ターンが過ぎた……パーティは撤退を決断した！`,
+    });
+    pushChat({
+      type: 'ally_speech',
+      speaker: leader.name,
+      text: 'このままじゃ埒が明かない……一度引いて立て直すぞ！',
+    });
+  }
+
+  if (outcome === 'victory' && allies[0].hp > 0 && allies[0].hp / allies[0].maxHp <= 0.2) {
+    tracker.nearDeathSurvivals = (tracker.nearDeathSurvivals || 0) + 1;
+    keyMoments.push(`${allies[0].name}は満身創痍の瀕死から逆転勝利を収めた`);
+  }
+
+  return {
+    enemyName: enemy.name,
+    outcome,
+    logs,
+    chatEvents,
+    keyMoments,
+    alliesAfter: allies,
+    updatedTracker: tracker,
+  };
+}
+
+// ランダムドロップ装備生成
+function generateRandomDroppedEquipment(level, isBoss = false) {
+  const slots = ['weapon', 'armor', 'accessory'];
+  const slot = pickRandom(slots);
+  const roll = Math.random() + (isBoss ? 0.18 : 0);
+  let rarity = 'common';
+  if (roll > 0.96) rarity = 'legendary';
+  else if (roll > 0.86) rarity = 'epic';
+  else if (roll > 0.68) rarity = 'rare';
+  else if (roll > 0.4) rarity = 'uncommon';
+
+  const rMeta = EQUIPMENT_RARITY_META[rarity];
+  const power = Math.max(2, Math.round((3 + level * 1.9) * rMeta.mult * (0.9 + Math.random() * 0.25)));
+  const stats = { str: 0, vit: 0, agi: 0, int: 0, mnd: 0, luk: 0 };
+
+  if (slot === 'weapon') {
+    stats.str = Math.ceil(power * 0.6);
+    stats.agi = Math.floor(power * 0.4);
+  } else if (slot === 'armor') {
+    stats.vit = Math.ceil(power * 0.6);
+    stats.mnd = Math.floor(power * 0.4);
+  } else {
+    stats.luk = Math.ceil(power * 0.5);
+    stats.int = Math.floor(power * 0.5);
+  }
+
+  const prefixes = ['古王国の', '深淵の', '疾風の', '銀狼の', '星詠みの', '竜脈の', '紅蓮の'];
+  const namesBySlot = {
+    weapon: ['戦剣', '細剣', '魔導杖', '短槍', '戦斧'],
+    armor: ['胸当て', '旅マント', '鎖帷子', '法衣', '革鎧'],
+    accessory: ['腕輪', '指輪', '護符', '首飾り', '聖印'],
+  };
+
+  return {
+    uid: `eq_drop_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    name: `${pickRandom(prefixes)}${pickRandom(namesBySlot[slot])}`,
+    slot,
+    rarity,
+    enhanceLevel: 0,
+    enhanceBonusRatio: 0,
+    stats,
+    passive: rarity !== 'common' ? { type: 'drop_grace', label: `${rMeta.label}の魔力加護` } : null,
+    baseValue: Math.round((1400 + level * 600) * rMeta.mult),
+  };
+}
+
+// ============================================================================
+// 7. 豊かなセリフ生成エンジン（ギルド長・仲間・職人・戦記描写）
+// ============================================================================
+function buildGuildMasterLine(guildId, scene, ctx = {}) {
+  const pName = ctx.playerName || '冒険者';
+  const mTitle = ctx.missionTitle || '依頼';
+  const rank = ctx.rankLabel || 'G3';
+
+  if (scene === 'accept') {
+    const map = {
+      subjugation: [
+        `「『${mTitle}』だな、${pName}。魔獣の牙は容赦がない。生きて戻って報告しろよ。」`,
+        `「いい目をしているな、${pName}。討伐ギルドの看板に恥じぬ働きを期待しているぞ。」`,
+      ],
+      exploration: [
+        `「『${mTitle}』の調査記録、楽しみにしていますよ、${pName}さん。無理は禁物です。」`,
+        `「未知の領域へ踏み込む勇気と冷静さ、あなたならきっと成果を持ち帰れるはずです。」`,
+      ],
+      commerce: [
+        `「『${mTitle}』の契約成立だ、${pName}。荷と信用を守り抜けば、次の大口も回そう。」`,
+        `「商いは信用が第一。無事に仕事を片付けて戻ってくれば、色をつけてやるさ。」`,
+      ],
+      mediation: [
+        `「『${mTitle}』……いいかい、${pName}。この件は誰にも悟られずに片付けるのが流儀だよ。」`,
+        `「ふふ、頼もしいね。あんたの腕と口の堅さを信じて、この案件を預けるよ。」`,
+      ],
+    };
+    return pickRandom(map[guildId] || map.subjugation);
+  }
+  if (scene === 'rankup') {
+    return `「見事な働きだったな、${pName}！ 本日付で貴殿を『階梯 ${rank}』へ昇進させる。より高難度の依頼も任せるぞ！」`;
+  }
+  return `「無事で戻ったならそれでいい、${pName}。命あっての物種だ、傷を癒やしてまた出直せ。」`;
+}
+
+function buildCompanionReactionLine(ally, scene, ctx = {}) {
+  const pName = ctx.playerName || '相棒';
+  const fp = ally.firstPerson || '私';
+  if (scene === 'quest_accept') {
+    return `「よし、${pName}！ 『${ally.freeText?.growthStrategy?.slice(0, 14) || '得意の戦い方'}』を活かして、${fp}も全力で背中を支えるよ！」`;
+  }
+  if (scene === 'quest_clear') {
+    return `「やったな、${pName}！ 今回の働きもバッチリだった。これなら${fp}の夢にもまた一歩近づけそうだ！」`;
+  }
+  if (scene === 'levelup') {
+    return `「身体が軽いな……！ この調子で鍛え続ければ、もっと強い敵とも渡り合えるはずだ、${pName}！」`;
+  }
+  return `「いつも気にかけてくれてありがとう、${pName}。${fp}も負けずに頑張るよ！」`;
+}
+
+function buildFallbackBattleNarrative(saveData, missionTitle, combats, allWon) {
+  if (!Array.isArray(combats) || combats.length === 0) {
+    return `${saveData.profile.name}たちは危険な戦火を巧みにやり過ごし、無駄な血を流すことなく任務を遂行した。`;
+  }
+  const pName = saveData.profile.name;
+  const partyNames = (saveData.party || []).map((m) => m.name);
+  const membersText = partyNames.length > 0 ? `${pName}と${partyNames.join('・')}` : `${pName}`;
+  const lastCombat = combats[combats.length - 1];
+  const moments = combats.flatMap((c) => c.keyMoments || []).slice(0, 3);
+  const momentSentence =
+    moments.length > 0
+      ? `激闘の中では${moments.join('、さらに')}といった息を呑む攻防が繰り広げられた。`
+      : `鋭い剣戟と魔導の閃光が交錯し、一歩も引かぬ死闘が続いた。`;
+
+  if (lastCombat.outcome === 'defeat') {
+    return `「${missionTitle}」のさなか、${membersText}は強敵「${lastCombat.enemyName}」の猛攻の前に追い詰められた。${momentSentence}しかし敵の圧倒的な力の前に防戦を強いられ、ついに力尽きて意識を手放すこととなった……。`;
+  }
+  if (lastCombat.outcome === 'retreat') {
+    return `「${missionTitle}」の途上で「${lastCombat.enemyName}」と干戈を交えた${membersText}は、戦況の悪化を見極めて冷静に撤退を選択した。${momentSentence}深手を負う前に殿を務めながら戦線を離脱し、命を繋いで街へと帰還した。`;
+  }
+  return `${allWon ? '全行程を戦い抜いた' : ''}「${missionTitle}」において、${membersText}は立ち塞がる「${lastCombat.enemyName}」と激突した。${momentSentence}最後は呼吸を合わせた渾身の一撃が敵の守りを貫き、戦場に静寂と勝利をもたらした。`;
+}
+
+// ============================================================================
+// 8. メインアプリケーションコンポーネント
+// ============================================================================
+export default function App() {
+  const [saveData, setSaveData] = useState(() => loadFromAnyBackup());
+  const [activeTab, setActiveTab] = useState('adventure');
+  const [selectedGuildTab, setSelectedGuildTab] = useState('subjugation');
+  const [townSubTab, setTownSubTab] = useState('tavern');
+  const [shopMode, setShopMode] = useState('buy');
+  const [partySubTab, setPartySubTab] = useState('status');
+  const [selectedRosterId, setSelectedRosterId] = useState('player');
+
+  // 新規キャラ作成フォーム状態
+  const [createName, setCreateName] = useState('アレン');
+  const [createGender, setCreateGender] = useState('male');
+  const [createGoal, setCreateGoal] = useState('辺境から名を上げ、いつか自分だけの酒場兼ギルド支部を構える');
+  const [createStrategy, setCreateStrategy] = useState('敏捷と剣技を磨き、仲間の隊列と引き際を見極めて堅実に生き延びる');
+  const [createTraits, setCreateTraits] = useState('打たれ弱いが身のこなしが軽く、観察眼と面倒見の良さに優れる');
+  const [createSpecialty, setCreateSpecialty] = useState(
+    '【行商人の護衛見習い歴 ＆ 街道宿のネットワーク】各地の宿場町の噂話と荷物運びの段取りに顔が利く'
+  );
+  const [showImportBox, setShowImportBox] = useState(false);
+
+  // プロフィール再編集フォーム
+  const [isEditingProfile, setIsEditingProfile] = useState(false);
+  const [editGoal, setEditGoal] = useState('');
+  const [editStrategy, setEditStrategy] = useState('');
+  const [editTraits, setEditTraits] = useState('');
+  const [editSpecialty, setEditSpecialty] = useState('');
+
+  // 依頼進行・ダイス・戦闘レポート・モーダル状態
+  const [activeQuest, setActiveQuest] = useState(null);
+  const [dicePopup, setDicePopup] = useState(null);
+  const [liveCombatModal, setLiveCombatModal] = useState(null);
+  const [combatVisibleCount, setCombatVisibleCount] = useState(0);
+  const [combatPlaybackMs, setCombatPlaybackMs] = useState(500);
+  const combatChatEndRef = useRef(null);
+  const [battleReport, setBattleReport] = useState(null);
+  const [popupQueue, setPopupQueue] = useState([]);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [loadingLabel, setLoadingLabel] = useState('');
+
+  // 会話タブ状態
+  const [talkTargetId, setTalkTargetId] = useState('npc_garick');
+  const [talkInput, setTalkInput] = useState('');
+  const chatEndRef = useRef(null);
+
+  // 宿泊・夜物語状態
+  const [selectedStoryTheme, setSelectedStoryTheme] = useState('human_drama');
+  const [nightStoryModal, setNightStoryModal] = useState(null);
+  const [confirmResetStep, setConfirmResetStep] = useState(false);
+  const aiState = useAiState();
+
+  // オートセーブ同期
+  useEffect(() => {
+    if (saveData) {
+      persistAllBackups(saveData);
+    }
+  }, [saveData]);
+
+  // 会話履歴の自動スクロール
+  useEffect(() => {
+    if (activeTab === 'talk' && chatEndRef.current) {
+      chatEndRef.current.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [activeTab, talkTargetId, saveData?.talkHistories]);
+
+  // リアルタイム戦闘チャットの0.5秒ステップ進行＆自動スクロール
+  useEffect(() => {
+    if (!liveCombatModal) return;
+    const total = liveCombatModal.sim?.chatEvents?.length || 0;
+    if (combatVisibleCount >= total) return;
+
+    const timer = setTimeout(() => {
+      setCombatVisibleCount((prev) => Math.min(total, prev + 1));
+    }, combatPlaybackMs);
+
+    return () => clearTimeout(timer);
+  }, [liveCombatModal, combatVisibleCount, combatPlaybackMs]);
+
+  useEffect(() => {
+    if (liveCombatModal && combatChatEndRef.current) {
+      combatChatEndRef.current.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [liveCombatModal, combatVisibleCount]);
+
+  const enqueuePopups = (items) => {
+    if (!Array.isArray(items) || items.length === 0) return;
+    setPopupQueue((prev) => [...prev, ...items]);
+  };
+
+  // ==========================================================================
+  // 新規キャラクター作成
+  // ==========================================================================
+  const handleCreateCharacter = (e) => {
+    e.preventDefault();
+    const cleanName = createName.trim() || '名無しの旅人';
+    const analysis = analyzeFreeTextTraits(createGoal, createStrategy, `${createTraits} ${createSpecialty}`);
+
+    const baseAttr = {
+      str: Math.round(10 * analysis.weights.str),
+      vit: Math.round(10 * analysis.weights.vit),
+      agi: Math.round(10 * analysis.weights.agi),
+      int: Math.round(10 * analysis.weights.int),
+      mnd: Math.round(10 * analysis.weights.mnd),
+      luk: Math.round(10 * analysis.weights.luk),
+    };
+
+    const maxHp = Math.round((55 + baseAttr.vit * 4) * analysis.mults.hp);
+    const maxSp = Math.round((35 + (baseAttr.str + baseAttr.agi) * 1.4) * analysis.mults.sp);
+    const maxMp = Math.round((30 + (baseAttr.int + baseAttr.mnd) * 1.5) * analysis.mults.mp);
+
+    const starterWeapon = {
+      uid: 'eq_start_w',
+      name: 'ギルド支給の鉄剣',
+      slot: 'weapon',
+      rarity: 'common',
+      enhanceLevel: 0,
+      enhanceBonusRatio: 0,
+      stats: { str: 3, vit: 0, agi: 1, int: 0, mnd: 0, luk: 0 },
+      passive: null,
+      baseValue: 1500,
+    };
+    const starterArmor = {
+      uid: 'eq_start_a',
+      name: '旅人の革鎧',
+      slot: 'armor',
+      rarity: 'common',
+      enhanceLevel: 0,
+      enhanceBonusRatio: 0,
+      stats: { str: 0, vit: 3, agi: 1, int: 0, mnd: 0, luk: 0 },
+      passive: null,
+      baseValue: 1500,
+    };
+
+    const minorEvt = generateWorldEvent('minor', 1);
+    const majorEvt = generateWorldEvent('major', 1);
+
+    const initialData = {
+      version: 4,
+      profile: {
+        name: cleanName,
+        gender: createGender,
+        firstPerson: createGender === 'male' ? '俺' : '私',
+        formation: 'middle',
+        stance: 'balanced',
+        freeText: {
+          lifeGoal: createGoal.trim() || '辺境から名を上げる',
+          growthStrategy: createStrategy.trim() || '堅実に生き延びる',
+          innateTraits: createTraits.trim() || '観察眼に優れる',
+          specialtyAndConnections: createSpecialty.trim() || pickRandomSpecialtyConnection(),
+        },
+        traitBiases: {
+          weights: analysis.weights,
+          mults: analysis.mults,
+          preferredGuild: analysis.preferredGuild,
+        },
+      },
+      tactics: {
+        priority: 'balanced',
+        conserveRatio: 0.15,
+        healThreshold: 0.55,
+        retreatHpThreshold: 0.18,
+      },
+      status: {
+        level: 1,
+        exp: 0,
+        nextLevelExp: 100,
+        condition: 'good',
+        mood: 'calm',
+        attributes: baseAttr,
+        resources: {
+          hp: { current: maxHp, max: maxHp },
+          sp: { current: maxSp, max: maxSp, regenPerTurn: 6 },
+          mp: { current: maxMp, max: maxMp, regenPerTurn: 6 },
+        },
+      },
+      reputation: {
+        fame: 10,
+        epithet: {
+          current: '駆け出しの旅人',
+          history: ['駆け出しの旅人'],
+        },
+      },
+      guilds: {
+        subjugation: { rankIndex: 0, contribution: 0, nextContrib: 100 },
+        exploration: { rankIndex: 0, contribution: 0, nextContrib: 100 },
+        commerce: { rankIndex: 0, contribution: 0, nextContrib: 100 },
+        mediation: { rankIndex: 0, contribution: 0, nextContrib: 100 },
+      },
+      worldState: {
+        day: 1,
+        yen: 25000,
+        missionsToday: 0,
+        maxMissionsPerDay: 3,
+        talksToday: 0,
+        maxTalksPerDay: 10,
+        dailyLogs: ['1日目：城塞都市の冒険者ギルドに登録し、新たな旅立ちの日を迎えた。'],
+        lastNightSummary: '',
+        activeDailyBuff: null,
+      },
+      equipments: {
+        weapon: starterWeapon,
+        armor: starterArmor,
+        accessory: null,
+      },
+      inventoryEquipments: [],
+      lootBag: [],
+      skills: {
+        active: [
+          {
+            id: 'sk_init_slash',
+            name: '疾風斬り',
+            category: 'physical',
+            resourceType: 'sp',
+            cost: 10,
+            powerMultiplier: 1.45,
+            hitBonus: 12,
+            masteryLevel: 1,
+            description: 'SPを10消費して素早く踏み込み、威力1.45倍の斬撃を放つ基本剣技。',
+          },
+          {
+            id: 'sk_init_bolt',
+            name: '魔導の光矢',
+            category: 'magic',
+            resourceType: 'mp',
+            cost: 10,
+            powerMultiplier: 1.5,
+            hitBonus: 15,
+            masteryLevel: 1,
+            description: 'MPを10消費して魔力の矢を放ち、威力1.50倍の魔法ダメージを与える。',
+          },
+        ],
+        passive: [
+          {
+            id: 'sk_init_pas_vigil',
+            name: '旅人の警戒眼',
+            passiveType: 'stat_boost_agile',
+            passiveValue: 2,
+            masteryLevel: 1,
+            description: '装備中、敏捷と幸運がそれぞれ +2 上昇する。',
+          },
+        ],
+        equippedActiveIds: ['sk_init_slash', 'sk_init_bolt'],
+        equippedPassiveIds: ['sk_init_pas_vigil'],
+      },
+      party: [],
+      escortCompanion: null,
+      tavernCandidates: [0, 1, 2, 3].map(() => generateSingleTavernCandidate(1, createTraits)),
+      npcs: createInitialTownNpcs(),
+      worldEvents: {
+        current: { minor: minorEvt, major: majorEvt },
+        history: [],
+      },
+      boardMissions: [],
+      specialMissions: [],
+      chronicle: [
+        {
+          id: 'chr_init_1',
+          day: 1,
+          tag: '旅立ち',
+          title: 'ギルド登録の誓い',
+          text: `${cleanName}は志を胸に冒険者ギルドの門を叩いた。`,
+        },
+      ],
+      actionTracker: {
+        missionsCompleted: 0,
+        physicalSkillsUsed: 0,
+        magicSkillsUsed: 0,
+        evasions: 0,
+        damageTaken: 0,
+        nearDeathSurvivals: 0,
+        tradesAndNegotiations: 0,
+      },
+      talkHistories: {},
+    };
+
+    initialData.boardMissions = buildMissionBlueprints(initialData);
+    setSaveData(initialData);
+    enqueuePopups([
+      {
+        title: '冒険の幕開け！',
+        bullets: [
+          `${cleanName}の冒険者登録が完了しました`,
+          '支度金 25,000円 と初期武具・基本スキルを獲得',
+        ],
+        dialogues: [],
+      },
+    ]);
+  };
+
+  // ==========================================================================
+  // 戦闘結果または非戦闘行程の確定処理（戦闘チャット再生完了後に呼び出される）
+  // ==========================================================================
+  const finalizeStepWithOptionalCombat = (simOrNull) => {
+    if (!saveData || !activeQuest) return;
+    const nextSave = safeClone(saveData);
+    const mission = activeQuest.mission;
+    const updatedLoots = [...activeQuest.pendingLoots];
+    const updatedEquips = [...activeQuest.pendingEquips];
+    let updatedYen = activeQuest.pendingYen;
+    const updatedCombats = [...activeQuest.combats];
+
+    if (dicePopup?.foundLoot) {
+      updatedLoots.push(dicePopup.foundLoot);
+    }
+    if ((dicePopup?.foundYen || 0) > 0) {
+      updatedYen += dicePopup.foundYen;
+    }
+
+    if (simOrNull) {
+      const isBoss = Boolean(liveCombatModal?.isBoss ?? (dicePopup?.outcomeType === 'combat_boss'));
+      const sim = simOrNull;
+      updatedCombats.push({
+        enemyName: sim.enemyName,
+        outcome: sim.outcome,
+        logs: sim.logs,
+        chatEvents: sim.chatEvents || [],
+        keyMoments: sim.keyMoments || [],
+      });
+      nextSave.actionTracker = sim.updatedTracker;
+
+      const pAfter = sim.alliesAfter[0];
+      nextSave.status.resources.hp.current = pAfter.hp;
+      nextSave.status.resources.sp.current = Math.min(pAfter.maxSp, pAfter.sp + Math.round(pAfter.maxSp * 0.12));
+      nextSave.status.resources.mp.current = Math.min(pAfter.maxMp, pAfter.mp + Math.round(pAfter.maxMp * 0.12));
+
+      nextSave.party.forEach((m) => {
+        const mAfter = sim.alliesAfter.find((a) => a.id === m.id);
+        if (mAfter) {
+          m.resources.hp.current = Math.max(1, mAfter.hp);
+          m.resources.sp.current = Math.min(mAfter.maxSp, mAfter.sp + Math.round(mAfter.maxSp * 0.12));
+          m.resources.mp.current = Math.min(mAfter.maxMp, mAfter.mp + Math.round(mAfter.maxMp * 0.12));
+        }
+      });
+
+      if (sim.outcome === 'defeat') {
+        const lostYen = Math.floor(nextSave.worldState.yen * 0.5);
+        nextSave.worldState.yen -= lostYen;
+        nextSave.lootBag = [];
+        nextSave.status.resources.hp.current = Math.max(1, Math.round(nextSave.status.resources.hp.max * 0.2));
+        nextSave.status.condition = 'exhausted';
+        nextSave.status.mood = 'gloomy';
+        nextSave.worldState.missionsToday = (nextSave.worldState.missionsToday || 0) + 1;
+        nextSave.worldState.dailyLogs.push(`依頼「${mission.title}」の途中で力尽き、戦利品と所持金 ${formatYen(lostYen)} を失った。`);
+
+        const endedEscort = nextSave.escortCompanion;
+        nextSave.escortCompanion = null;
+
+        setSaveData(nextSave);
+        setLiveCombatModal(null);
+        setDicePopup(null);
+        setActiveQuest(null);
+        setBattleReport({
+          missionTitle: mission.title,
+          allWon: false,
+          combats: updatedCombats,
+          narrativeText: buildFallbackBattleNarrative(nextSave, mission.title, updatedCombats, false),
+          isWritingNarrative: false,
+          summaryNotes: [
+            `任務失敗……全滅により道中の戦利品をすべて失いました。`,
+            `治療費と救助費用として所持金の半分（${formatYen(lostYen)}）を失いました。`,
+          ],
+        });
+        if (endedEscort) {
+          enqueuePopups([
+            {
+              title: '同行期間終了',
+              bullets: [`${endedEscort.name}との1回の同行が終了し、街で別れました`],
+              dialogues: [
+                {
+                  speaker: endedEscort.name,
+                  text: `「無事で戻れて何よりだよ、${nextSave.profile.name}……。今回の同行はここまでだけど、傷が癒えたらまた声をかけてくれ。」`,
+                },
+              ],
+            },
+          ]);
+        }
+        return;
+      }
+
+      if (sim.outcome === 'retreat') {
+        updatedLoots.forEach((l) => nextSave.lootBag.push({ uid: `lt_${Date.now()}_${Math.random()}`, lootId: l.id }));
+        updatedEquips.forEach((eq) => nextSave.inventoryEquipments.push(eq));
+        nextSave.worldState.yen += updatedYen;
+        nextSave.status.mood = 'wary';
+        nextSave.worldState.missionsToday = (nextSave.worldState.missionsToday || 0) + 1;
+        nextSave.worldState.dailyLogs.push(`依頼「${mission.title}」の途中で戦略撤退し、道中の発見品を持ち帰った。`);
+
+        const endedEscort = nextSave.escortCompanion;
+        nextSave.escortCompanion = null;
+
+        setSaveData(nextSave);
+        setLiveCombatModal(null);
+        setDicePopup(null);
+        setActiveQuest(null);
+        setBattleReport({
+          missionTitle: mission.title,
+          allWon: false,
+          combats: updatedCombats,
+          narrativeText: buildFallbackBattleNarrative(nextSave, mission.title, updatedCombats, false),
+          isWritingNarrative: false,
+          summaryNotes: [
+            `戦略撤退によりパーティは生還しました（依頼報酬は未達成のため獲得なし）。`,
+            ...(updatedYen > 0 ? [`道中で見つけた臨時収入 ${formatYen(updatedYen)} を持ち帰りました。`] : []),
+            ...(updatedLoots.length > 0 ? [`道中で発見した戦利品 ${updatedLoots.map((l) => l.name).join('・')} を持ち帰りました。`] : []),
+          ],
+        });
+        if (endedEscort) {
+          enqueuePopups([
+            {
+              title: '同行期間終了',
+              bullets: [`${endedEscort.name}との1回の同行が終了し、街で別れました`],
+              dialogues: [
+                {
+                  speaker: endedEscort.name,
+                  text: `「引き際の見極めも大事だね、${nextSave.profile.name}。約束の1回の同行はここまでだ、また何かあればいつでも誘ってくれよ！」`,
+                },
+              ],
+            },
+          ]);
+        }
+        return;
+      }
+
+      if (Math.random() < (isBoss ? 0.9 : 0.7)) {
+        const dropLoot = rollDropLoot(isBoss);
+        if (dropLoot) updatedLoots.push(dropLoot);
+      }
+      if (Math.random() < (isBoss ? 0.55 : 0.22)) {
+        updatedEquips.push(generateRandomDroppedEquipment(mission.enemyLevel, isBoss));
+      }
+    }
+
+    const nextStepIdx = activeQuest.currentStepIndex + 1;
+    if (nextStepIdx < mission.steps.length) {
+      setSaveData(nextSave);
+      setLiveCombatModal(null);
+      setDicePopup(null);
+      setActiveQuest({
+        ...activeQuest,
+        currentStepIndex: nextStepIdx,
+        combats: updatedCombats,
+        pendingLoots: updatedLoots,
+        pendingEquips: updatedEquips,
+        pendingYen: updatedYen,
+      });
+      return;
+    }
+
+    // ==================== 全行程完了・依頼達成処理 ====================
+    const totalYenGain = (mission.rewardYen || 5000) + updatedYen;
+    const totalExpGain = mission.rewardExp || 35;
+    const guildId = mission.guildId || 'subjugation';
+
+    nextSave.worldState.yen += totalYenGain;
+    nextSave.worldState.missionsToday = (nextSave.worldState.missionsToday || 0) + 1;
+    nextSave.reputation.fame += 6 + Math.floor((mission.enemyLevel || 1) * 1.5);
+    nextSave.actionTracker.missionsCompleted = (nextSave.actionTracker.missionsCompleted || 0) + 1;
+    nextSave.status.condition = nextSave.status.resources.hp.current / nextSave.status.resources.hp.max < 0.4 ? 'tired' : nextSave.status.condition;
+    nextSave.status.mood = 'high';
+
+    updatedLoots.forEach((l) => nextSave.lootBag.push({ uid: `lt_${Date.now()}_${Math.random()}`, lootId: l.id }));
+    updatedEquips.forEach((eq) => nextSave.inventoryEquipments.push(eq));
+
+    nextSave.specialMissions = (nextSave.specialMissions || []).filter((sm) => sm.id !== mission.id);
+
+    const clearBullets = [
+      `依頼「${mission.title}」の全${mission.steps.length}行程を踏破`,
+      `報奨金 ${formatYen(mission.rewardYen)}（道中発見込み 計 +${formatYen(totalYenGain)}）獲得`,
+      ...updatedLoots.map((l) => `戦利品「${l.name}」を獲得`),
+      ...updatedEquips.map((eq) => `【装備入手】「${eq.name}」を獲得`),
+    ];
+    const clearDialogues = [
+      {
+        speaker: mission.clientName || '依頼人',
+        text: `「見事な仕事ぶりでした、${nextSave.profile.name}殿！ 約束の報奨金をお受け取りください。心から感謝いたします！」`,
+      },
+    ];
+    if (nextSave.party.length > 0) {
+      const speakerAlly = pickRandom(nextSave.party);
+      clearDialogues.push({
+        speaker: speakerAlly.name,
+        text: buildCompanionReactionLine(speakerAlly, 'quest_clear', { playerName: nextSave.profile.name }),
+      });
+    }
+
+    const popupsToShow = [
+      {
+        title: mission.isPersonalMission ? '特命ミッション達成！' : '依頼達成！',
+        bullets: clearBullets,
+        dialogues: clearDialogues,
+      },
+    ];
+    const summaryNotes = [...clearBullets];
+
+    const gState = nextSave.guilds[guildId];
+    if (gState) {
+      gState.contribution += mission.rewardContrib || 25;
+      if (gState.contribution >= gState.nextContrib && gState.rankIndex < RANK_LABELS.length - 1) {
+        gState.contribution -= gState.nextContrib;
+        gState.rankIndex += 1;
+        gState.nextContrib = Math.round(gState.nextContrib * 1.25);
+        const newRankLabel = RANK_LABELS[gState.rankIndex];
+        const gmMeta = GUILD_META[guildId];
+        const rankBullets = [`${gmMeta.name}ランクが「${newRankLabel}」へ昇進！`];
+        summaryNotes.push(...rankBullets);
+        popupsToShow.push({
+          title: 'ランクアップ！',
+          bullets: rankBullets,
+          dialogues: [
+            {
+              speaker: gmMeta.master.name,
+              text: buildGuildMasterLine(guildId, 'rankup', {
+                playerName: nextSave.profile.name,
+                rankLabel: newRankLabel,
+              }),
+            },
+          ],
+        });
+      }
+    }
+
+    nextSave.status.exp += totalExpGain;
+    while (nextSave.status.exp >= nextSave.status.nextLevelExp) {
+      nextSave.status.exp -= nextSave.status.nextLevelExp;
+      nextSave.status.level += 1;
+      nextSave.status.nextLevelExp = Math.round(nextSave.status.nextLevelExp * 1.25);
+      const w = nextSave.profile.traitBiases?.weights || { str: 1, vit: 1, agi: 1, int: 1, mnd: 1, luk: 1 };
+      Object.keys(STAT_META).forEach((k) => {
+        const gain = Math.random() < 0.45 * (w[k] || 1) ? 2 : 1;
+        nextSave.status.attributes[k] += gain;
+      });
+      nextSave.status.resources.hp.max += 12;
+      nextSave.status.resources.hp.current = nextSave.status.resources.hp.max;
+      nextSave.status.resources.sp.max += 6;
+      nextSave.status.resources.sp.current = nextSave.status.resources.sp.max;
+      nextSave.status.resources.mp.max += 6;
+      nextSave.status.resources.mp.current = nextSave.status.resources.mp.max;
+
+      const lvBullets = [
+        `${nextSave.profile.name}が Lv.${nextSave.status.level} に成長！`,
+        '各能力値が上昇し、生命力・体力・魔力が全回復しました',
+      ];
+
+      if (nextSave.status.level % 2 === 0 && nextSave.skills.active.length + nextSave.skills.passive.length < 10) {
+        const inspired = generateInspiredSkillForPlayer(nextSave);
+        if (inspired.kind === 'active') {
+          nextSave.skills.active.push(inspired.skill);
+          if (nextSave.skills.equippedActiveIds.length < 2) {
+            nextSave.skills.equippedActiveIds.push(inspired.skill.id);
+          }
+          lvBullets.push(`【新スキル閃き】アクティブ技《${inspired.skill.name}》を習得！`);
+        } else {
+          nextSave.skills.passive.push(inspired.skill);
+          if (nextSave.skills.equippedPassiveIds.length < 2) {
+            nextSave.skills.equippedPassiveIds.push(inspired.skill.id);
+          }
+          lvBullets.push(`【新スキル閃き】パッシブ特性《${inspired.skill.name}》を習得！`);
+        }
+      }
+
+      summaryNotes.push(...lvBullets);
+      popupsToShow.push({
+        title: 'レベルアップ！',
+        bullets: lvBullets,
+        dialogues: [
+          {
+            speaker: nextSave.profile.name,
+            text: `「これまでの経験が身体に馴染んでいく……！ まだ先へ進める手応えがあるな。」`,
+          },
+        ],
+      });
+    }
+
+    nextSave.party.forEach((ally) => {
+      ally.trust = clamp((ally.trust || 0) + 6, 0, 1000);
+      ally.exp = (ally.exp || 0) + totalExpGain;
+      while (ally.exp >= ally.nextLevelExp) {
+        ally.exp -= ally.nextLevelExp;
+        ally.level += 1;
+        ally.nextLevelExp = Math.round(ally.nextLevelExp * 1.25);
+        const w = ally.traitBiases?.weights || { str: 1, vit: 1, agi: 1, int: 1, mnd: 1, luk: 1 };
+        Object.keys(STAT_META).forEach((k) => {
+          ally.attributes[k] += Math.random() < 0.45 * (w[k] || 1) ? 2 : 1;
+        });
+        ally.resources.hp.max += 10;
+        ally.resources.hp.current = ally.resources.hp.max;
+        ally.resources.sp.max += 5;
+        ally.resources.sp.current = ally.resources.sp.max;
+        ally.resources.mp.max += 5;
+        ally.resources.mp.current = ally.resources.mp.max;
+
+        const allyLvBullets = [`${ally.name}が Lv.${ally.level} に成長！`];
+        summaryNotes.push(...allyLvBullets);
+        popupsToShow.push({
+          title: 'レベルアップ！',
+          bullets: allyLvBullets,
+          dialogues: [
+            {
+              speaker: ally.name,
+              text: buildCompanionReactionLine(ally, 'levelup', { playerName: nextSave.profile.name }),
+            },
+          ],
+        });
+      }
+    });
+
+    if (mission.isPersonalMission && mission.targetNpcId) {
+      let contributedNpc = null;
+      const markContributed = (arr) => {
+        const found = arr.find((x) => x.id === mission.targetNpcId);
+        if (found) {
+          found.goalContributed = true;
+          found.trust = clamp((found.trust || 0) + 45, 0, 1000);
+          found.affection = clamp((found.affection || 0) + 25, 0, 1000);
+          found.memoryLog = [
+            `人生の目的「${found.freeText?.lifeGoal?.slice(0, 18)}…」に貢献してもらった！`,
+            ...(found.memoryLog || []),
+          ].slice(0, 4);
+          contributedNpc = found;
+        }
+      };
+      markContributed(nextSave.tavernCandidates);
+      markContributed(nextSave.npcs);
+      markContributed(nextSave.party);
+
+      if (contributedNpc) {
+        const goalSnippet = (contributedNpc.freeText?.lifeGoal || '悲願').slice(0, 26);
+        const unlockBullets = [
+          `${contributedNpc.name}の人生の目的「${goalSnippet}…」に貢献達成`,
+          `${contributedNpc.name}の信頼度 +45 / 好感度 +25`,
+          contributedNpc.combatRole
+            ? `${contributedNpc.name}への「パーティ勧誘」および「1回同行依頼」が解放`
+            : `${contributedNpc.name}への「1回同行依頼」が解放`,
+        ];
+        summaryNotes.push(...unlockBullets);
+        popupsToShow.push({
+          title: '覚悟完了・勧誘＆同行解放！',
+          bullets: unlockBullets,
+          dialogues: [
+            {
+              speaker: contributedNpc.name,
+              text: `「……ありがとう、${nextSave.profile.name}。${contributedNpc.firstPerson}の人生の目的である『${goalSnippet}…』にここまで本気で力を貸してくれるなんてな。もう迷いはない——あんたになら、${contributedNpc.firstPerson}の身を預ける覚悟が固まったよ！」`,
+            },
+          ],
+        });
+      }
+    }
+
+    if (nextSave.escortCompanion) {
+      const finishedEscort = nextSave.escortCompanion;
+      nextSave.escortCompanion = null;
+      const updateEscortAffinity = (arr) => {
+        const found = arr.find((x) => x.id === finishedEscort.id);
+        if (found) {
+          found.affection = clamp((found.affection || 0) + 12, 0, 1000);
+          found.trust = clamp((found.trust || 0) + 10, 0, 1000);
+        }
+      };
+      updateEscortAffinity(nextSave.tavernCandidates);
+      updateEscortAffinity(nextSave.npcs);
+
+      popupsToShow.push({
+        title: '同行期間終了',
+        bullets: [
+          `${finishedEscort.name}との1回のミッション同行が完了し、街で別れました`,
+          `${finishedEscort.name}の好感度 +12 / 信頼度 +10（何度でも再同行を依頼可能）`,
+        ],
+        dialogues: [
+          {
+            speaker: finishedEscort.name,
+            text: `「いやあ、いい旅だったよ${nextSave.profile.name}！ 約束通り今回の1回の同行はここまでにして、${finishedEscort.firstPerson}は自分の持ち場に戻るね。また一緒に歩きたくなったら、いつでも声をかけてくれ！」`,
+          },
+        ],
+      });
+    }
+
+    nextSave.worldState.dailyLogs.push(`依頼「${mission.title}」を達成し、報奨金 ${formatYen(totalYenGain)} を得た。`);
+    nextSave.chronicle.unshift({
+      id: `chr_${Date.now()}`,
+      day: nextSave.worldState.day,
+      tag: mission.isPersonalMission ? '特命達成' : '依頼達成',
+      title: mission.title,
+      text: `全${mission.steps.length}行程を踏破し、報酬 ${formatYen(totalYenGain)} を獲得した。`,
+    });
+
+    if (!mission.isPersonalMission) {
+      const freshList = buildMissionBlueprints(nextSave);
+      nextSave.boardMissions = nextSave.boardMissions.map((bm) =>
+        bm.id === mission.id ? freshList.find((f) => f.guildId === bm.guildId) || bm : bm
+      );
+    }
+
+    setSaveData(nextSave);
+    setLiveCombatModal(null);
+    setDicePopup(null);
+    setActiveQuest(null);
+    setBattleReport({
+      missionTitle: mission.title,
+      allWon: true,
+      combats: updatedCombats,
+      narrativeText: buildFallbackBattleNarrative(nextSave, mission.title, updatedCombats, true),
+      isWritingNarrative: false,
+      summaryNotes,
+    });
+    enqueuePopups(popupsToShow);
+  };
+
+  const handleConfirmStepOutcome = () => {
+    if (!saveData || !activeQuest || !dicePopup) return;
+    const mission = activeQuest.mission;
+
+    if (dicePopup.needsCombat) {
+      const isBoss = dicePopup.outcomeType === 'combat_boss';
+      const eSpec = isBoss
+        ? {
+            name: mission.enemyName,
+            level: mission.enemyLevel,
+            archetype: mission.archetype || 'balanced',
+            isTightDifficulty: Boolean(mission.isTightDifficulty),
+          }
+        : {
+            name: `${dicePopup.step.relatedPerson || '街道の魔獣'}の手勢`,
+            level: Math.max(1, mission.enemyLevel - 1),
+            archetype: dicePopup.step.checkStat === 'int' || dicePopup.step.checkStat === 'mnd' ? 'caster' : 'agile',
+            isTightDifficulty: Boolean(mission.isTightDifficulty),
+          };
+
+      const sim = simulatePartyCombat(saveData, eSpec, isBoss);
+      setDicePopup(null);
+      setCombatVisibleCount(1);
+      setLiveCombatModal({
+        stepName: dicePopup.step.name,
+        isBoss,
+        sim,
+      });
+      return;
+    }
+
+    finalizeStepWithOptionalCombat(null);
+  };
+
+  // ==========================================================================
+  // 会話タブ：自由記述メッセージ送信＆AI応答（1日10回上限・好感度 -10〜+10）
+  // ==========================================================================
+  const handleSendTalkMessage = async (e) => {
+    e.preventDefault();
+    if (!saveData || isGenerating) return;
+    const trimmed = talkInput.trim();
+    if (!trimmed) return;
+
+    const maxTalks = saveData.worldState.maxTalksPerDay || 10;
+    const usedTalks = saveData.worldState.talksToday || 0;
+    if (usedTalks >= maxTalks) {
+      enqueuePopups([
+        {
+          title: '本日の会話上限',
+          bullets: [
+            `本日の会話回数（${maxTalks}/${maxTalks}回）を使い切りました`,
+            '「休息・情勢」タブで宿泊すると会話回数が回復します',
+          ],
+          dialogues: [],
+        },
+      ]);
+      return;
+    }
+
+    const allTalkables = [
+      ...(saveData.party || []),
+      ...(saveData.tavernCandidates || []),
+      ...(saveData.npcs || []),
+    ];
+    const target = allTalkables.find((x) => x.id === talkTargetId) || allTalkables[0];
+    if (!target) return;
+
+    setIsGenerating(true);
+    setLoadingLabel(`${target.name}と語らっています...`);
+    setTalkInput('');
+
+    const recentTurns = (saveData.talkHistories?.[target.id] || []).slice(-3);
+    const historyContext = recentTurns
+      .map((t) => `${saveData.profile.name}「${t.playerText}」 -> ${target.name}「${t.npcReply}」`)
+      .join(' / ');
+
+    const prompt = `中世ヨーロッパ風ファンタジーRPGのキャラクター会話応答を生成してください。
+【話し相手】${target.name}（性別：${target.gender === 'male' ? '男性' : '女性'} / 一人称：「${target.firstPerson}」 / 現在の好感度：${target.affection}/1000）
+【相手の人生の目的】${target.freeText?.lifeGoal || ''}
+【相手の成長方針】${target.freeText?.growthStrategy || ''}
+【相手の性格・特徴】${target.freeText?.innateTraits || ''}
+【相手の専門・コネ】${target.freeText?.specialtyAndConnections || ''}
+【直近の会話履歴】${historyContext || '初対面に近い'}
+【プレイヤー（${saveData.profile.name}）の発言】「${trimmed}」
+
+必ず一人称「${target.firstPerson}」を使い、性格・目的に沿った自然な返答セリフ（reply: 40〜110文字程度、カギ括弧なし）と、この発言に対する好感度変動値（affectionDelta: -10〜+10の整数。共感・応援・礼儀・専門分野への関心なら+4〜+10、失礼や侮辱なら-10〜-3、普通の雑談なら+2〜+5）を返してください。`;
+
+    const schema = {
+      type: 'OBJECT',
+      properties: {
+        reply: { type: 'STRING' },
+        affectionDelta: { type: 'INTEGER' },
+      },
+      required: ['reply', 'affectionDelta'],
+    };
+
+    const buildLocalReply = () => {
+      const fp = target.firstPerson || '私';
+      let delta = 4;
+      let reply = `なるほどな、${saveData.profile.name}の考えはよく分かったよ。${fp}も「${(target.freeText?.lifeGoal || '自分の道').slice(0, 14)}…」に向けて頑張らないとな！`;
+      if (/馬鹿|嫌い|役立たず|消えろ|弱|ダメ/.test(trimmed)) {
+        delta = -6;
+        reply = `……いくらなんでも言い過ぎじゃないか、${saveData.profile.name}。${fp}にも譲れない誇りがあるんだ。`;
+      } else if (/夢|目的|応援|助け|一緒|頼り|凄|尊敬|ありがとう/.test(trimmed)) {
+        delta = 8;
+        reply = `へへっ、そう言ってもらえると照れるな！ ${fp}の目標をそこまで気にかけてくれるなんて、あんたは本当にいい奴だ、${saveData.profile.name}。`;
+      } else if (/酒|飯|料理|肉|茶|休憩/.test(trimmed)) {
+        delta = 6;
+        reply = `おっ、いい話だな！ 仕事がひと段落したら、ゆっくり杯でも傾けながら続きを話そうじゃないか。`;
+      }
+      return { reply, affectionDelta: delta };
+    };
+
+    const res = await callGeminiWithFallback(prompt, schema, buildLocalReply);
+    const cleanReply = String(res?.reply || buildLocalReply().reply).replace(/^[「『]|[」』]$/g, '');
+    const delta = clamp(Number(res?.affectionDelta) || 3, -10, 10);
+
+    const nextSave = safeClone(saveData);
+    nextSave.worldState.talksToday = usedTalks + 1;
+    if (!nextSave.talkHistories[target.id]) {
+      nextSave.talkHistories[target.id] = [];
+    }
+    nextSave.talkHistories[target.id].push({
+      id: `tk_${Date.now()}`,
+      playerText: trimmed,
+      npcReply: cleanReply,
+      delta,
+    });
+    if (nextSave.talkHistories[target.id].length > 30) {
+      nextSave.talkHistories[target.id] = nextSave.talkHistories[target.id].slice(-30);
+    }
+
+    const applyAffection = (arr) => {
+      const found = arr.find((x) => x.id === target.id);
+      if (found) {
+        found.affection = clamp((found.affection || 0) + delta, 0, 1000);
+        if (delta > 0) {
+          found.trust = clamp((found.trust || 0) + Math.max(1, Math.floor(delta / 2)), 0, 1000);
+        }
+        found.memoryLog = [
+          `「${trimmed.slice(0, 20)}」について語り合った。`,
+          ...(found.memoryLog || []),
+        ].slice(0, 5);
+      }
+    };
+    applyAffection(nextSave.party);
+    applyAffection(nextSave.tavernCandidates);
+    applyAffection(nextSave.npcs);
+
+    setSaveData(nextSave);
+    setIsGenerating(false);
+  };
+
+  // ==========================================================================
+  // 掲示板更新・ミッション受託・行程ダイス進行
+  // ==========================================================================
+  const handleRefreshBoardWithAI = async () => {
+    if (!saveData || isGenerating) return;
+    setIsGenerating(true);
+    setLoadingLabel('ギルド掲示板の依頼書を更新中...');
+
+    const blueprints = buildMissionBlueprints(saveData);
+    const prompt = `中世ヨーロッパ風ファンタジーのギルド掲示板の依頼${blueprints.length}件について、現在の世界情勢「${saveData.worldEvents.current.minor.title}」「${saveData.worldEvents.current.major.title}」と冒険者「${saveData.profile.name}（二つ名：${saveData.reputation.epithet.current}）」の状況に合わせて、各依頼のタイトル(title)と依頼文(description: 65文字以内)を臨場感豊かにリライトしてください。骨子一覧: ${blueprints.map((b, i) => `${i + 1}.${b.title}(${b.purpose})`).join(' / ')}`;
+
+    const schema = {
+      type: 'OBJECT',
+      properties: {
+        items: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: {
+              title: { type: 'STRING' },
+              description: { type: 'STRING' },
+            },
+            required: ['title', 'description'],
+          },
+        },
+      },
+      required: ['items'],
+    };
+
+    const res = await callGeminiWithFallback(prompt, schema, () => ({
+      items: blueprints.map((b) => ({ title: b.title, description: b.description })),
+    }));
+
+    const updatedMissions = blueprints.map((bp, idx) => ({
+      ...bp,
+      title: res?.items?.[idx]?.title || bp.title,
+      description: res?.items?.[idx]?.description || bp.description,
+    }));
+
+    setSaveData({ ...saveData, boardMissions: updatedMissions });
+    setIsGenerating(false);
+    enqueuePopups([
+      {
+        title: '掲示板更新',
+        bullets: ['ギルド掲示板に新しい依頼書が貼り出されました'],
+        dialogues: [],
+      },
+    ]);
+  };
+
+  const handleStartMission = (mission) => {
+    if (!saveData) return;
+    const maxDaily = saveData.worldState.maxMissionsPerDay || 3;
+    if ((saveData.worldState.missionsToday || 0) >= maxDaily) {
+      enqueuePopups([
+        {
+          title: '本日の行動上限',
+          bullets: [
+            `本日の依頼行動回数（${maxDaily}/${maxDaily}回）を使い切りました`,
+            '「休息・情勢」タブで宿泊して翌日へ進んでください',
+          ],
+          dialogues: [],
+        },
+      ]);
+      return;
+    }
+    if (saveData.status.resources.hp.current <= Math.ceil(saveData.status.resources.hp.max * 0.15)) {
+      enqueuePopups([
+        {
+          title: '生命力危険域',
+          bullets: ['生命力（HP）が残りわずかです', '先に「休息・情勢」タブの宿屋で傷を癒やしてください'],
+          dialogues: [],
+        },
+      ]);
+      return;
+    }
+
+    const missionTitle = mission.title || mission.defaultTitle || 'ギルド依頼';
+    const steps =
+      Array.isArray(mission.steps) && mission.steps.length > 0
+        ? mission.steps
+        : [
+            {
+              stepNumber: 1,
+              name: '第1行程：現地調査と経路確保',
+              desc: '周辺の痕跡を辿り、目標地点への安全な進路を確保する。',
+              checkStat: 'agi',
+              relatedPerson: mission.clientName || '現地の案内人',
+              isFinalBossStep: false,
+            },
+            {
+              stepNumber: 2,
+              name: `第2行程：${mission.enemyName || '標的'}との決戦`,
+              desc: '依頼の核心となる脅威を排除し、任務を完遂する。',
+              checkStat: 'str',
+              relatedPerson: mission.enemyName || '標的の魔獣',
+              isFinalBossStep: true,
+            },
+          ];
+
+    setActiveQuest({
+      mission: { ...mission, title: missionTitle, steps },
+      currentStepIndex: 0,
+      combats: [],
+      pendingLoots: [],
+      pendingEquips: [],
+      pendingYen: 0,
+    });
+    setDicePopup(null);
+    setBattleReport(null);
+
+    const gmMeta = GUILD_META[mission.guildId] || GUILD_META.subjugation;
+    const dialogues = [
+      {
+        speaker: gmMeta.master.name,
+        text: buildGuildMasterLine(mission.guildId, 'accept', {
+          playerName: saveData.profile.name,
+          missionTitle,
+        }),
+      },
+    ];
+    if (saveData.escortCompanion) {
+      dialogues.push({
+        speaker: saveData.escortCompanion.name,
+        text: `「この1回の依頼、${saveData.escortCompanion.firstPerson}も後ろからしっかり同行させてもらうよ！ 何か知見が役立ちそうなら声をかけるからね。」`,
+      });
+    } else if (saveData.party.length > 0) {
+      const speakerAlly = pickRandom(saveData.party);
+      dialogues.push({
+        speaker: speakerAlly.name,
+        text: buildCompanionReactionLine(speakerAlly, 'quest_accept', { playerName: saveData.profile.name }),
+      });
+    }
+
+    enqueuePopups([
+      {
+        title: mission.isPersonalMission ? '特命ミッション受託！' : '依頼受託！',
+        bullets: [
+          `${gmMeta.name}「${missionTitle}」を受託`,
+          `依頼人：${mission.clientName || 'ギルド斡旋'}（全${steps.length}行程）`,
+          ...(saveData.escortCompanion ? [`同行者「${saveData.escortCompanion.name}」が非戦闘で同行中`] : []),
+        ],
+        dialogues,
+      },
+    ]);
+  };
+
+  const buildStepInteractionDialogue = (step, helperUnit, outcomeType, discoveredLoot, discoveredYen) => {
+    const pName = saveData.profile.name;
+    const pFirst = saveData.profile.firstPerson || (saveData.profile.gender === 'male' ? '俺' : '私');
+    const statLabel = STAT_META[step.checkStat]?.label || '能力';
+    const related = step.relatedPerson || '同行の案内人';
+    const escort = saveData.escortCompanion;
+    const otherAlly = saveData.party.find((m) => m.id !== helperUnit.id);
+    const lines = [];
+
+    if (outcomeType === 'treasure') {
+      lines.push({
+        speaker: helperUnit.name,
+        roleTag: helperUnit.isPlayer ? '主人公' : ROLE_META[helperUnit.combatRole]?.label || '仲間',
+        text: `「待ってくれ、あそこに不自然な影がある……${helperUnit.firstPerson}の${statLabel}で気づけてよかった。何か埋まっているぞ！」`,
+      });
+      if (escort) {
+        lines.push({
+          speaker: escort.name,
+          roleTag: '同行者（非戦闘）',
+          text: `「おっ、${escort.firstPerson}の専門知識から見てもこれは掘り出し物だ！ ${discoveredLoot ? `『${discoveredLoot.name}』` : `${formatYen(discoveredYen)}相当の金貨袋`}じゃないか！」`,
+        });
+      } else if (otherAlly) {
+        lines.push({
+          speaker: otherAlly.name,
+          roleTag: ROLE_META[otherAlly.combatRole]?.label || '仲間',
+          text: `「さすがだな、${helperUnit.name}！ ${discoveredLoot ? `『${discoveredLoot.name}』` : `${formatYen(discoveredYen)}相当の金貨袋`}じゃないか。これは大きな収穫だ！」`,
+        });
+      } else {
+        lines.push({
+          speaker: related,
+          roleTag: '現地の関係者',
+          text: `「おおっ、こんな場所に隠されていたとは……！ 貴殿の目利きには驚かされますな。」`,
+        });
+      }
+    } else if (outcomeType === 'smooth') {
+      lines.push({
+        speaker: helperUnit.name,
+        roleTag: helperUnit.isPlayer ? '主人公' : ROLE_META[helperUnit.combatRole]?.label || '仲間',
+        text: `「よし、この先の仕掛けと死角は見切った。${helperUnit.firstPerson}に続いてくれ、無駄な消耗を避けて抜けられる！」`,
+      });
+      lines.push({
+        speaker: escort ? escort.name : otherAlly ? otherAlly.name : related,
+        roleTag: escort ? '同行者（非戦闘）' : otherAlly ? ROLE_META[otherAlly.combatRole]?.label || '仲間' : '現地の関係者',
+        text: escort
+          ? `「素晴らしい手際だね、${pName}！ 同行させてもらった甲斐があるよ、この調子で先へ進もう。」`
+          : otherAlly
+          ? `「見事な判断だ！ おかげで息を整える余裕もできた。この調子で先へ進もう、${pName}！」`
+          : `「実に見事な手際です。これなら予定より早く目的地へ辿り着けそうですな！」`,
+      });
+    } else if (outcomeType === 'combat_boss') {
+      lines.push({
+        speaker: related,
+        roleTag: '標的・主敵',
+        text: `「グオオオッ……！ ここまで踏み込んでくるとは愚かな人間どもめ、生きて帰すと思うな！」`,
+      });
+      lines.push({
+        speaker: helperUnit.name,
+        roleTag: helperUnit.isPlayer ? '主人公' : ROLE_META[helperUnit.combatRole]?.label || '仲間',
+        text: `「いよいよ大詰めだ！ ${helperUnit.firstPerson}が${statLabel}を活かして突破口を開く、みんな隊列を崩すな！」`,
+      });
+      if (escort) {
+        lines.push({
+          speaker: escort.name,
+          roleTag: '同行者（非戦闘）',
+          text: `「${escort.firstPerson}は戦えないから後ろの物陰に下がっているよ！ 絶対に無事で勝ってくれ、${pName}！」`,
+        });
+      } else if (otherAlly) {
+        lines.push({
+          speaker: otherAlly.name,
+          roleTag: ROLE_META[otherAlly.combatRole]?.label || '仲間',
+          text: `「いつでもいけるよ！ 背中を預けてくれ、${pName}！」`,
+        });
+      }
+    } else if (outcomeType === 'ambush') {
+      lines.push({
+        speaker: helperUnit.name,
+        roleTag: helperUnit.isPlayer ? '主人公' : ROLE_META[helperUnit.combatRole]?.label || '仲間',
+        text: `「くっ、伏兵か……！ ${helperUnit.firstPerson}の${statLabel}で直撃は逸らしたが、連中すでに包囲を固めている！」`,
+      });
+      lines.push({
+        speaker: escort ? escort.name : otherAlly ? otherAlly.name : pName,
+        roleTag: escort ? '同行者（非戦闘）' : otherAlly ? ROLE_META[otherAlly.combatRole]?.label || '仲間' : '主人公',
+        text: escort
+          ? `「うわっ、伏兵だ！ ${escort.firstPerson}は邪魔にならないよう後ろに隠れるから、頼んだぞ！」`
+          : otherAlly
+          ? `「慌てるな、傷は浅い！ 態勢を立て直して迎え撃つぞ！」`
+          : `「${pFirst}が前線を支える！ 落ち着いて一体ずつ仕留めるぞ！」`,
+      });
+    } else {
+      lines.push({
+        speaker: related,
+        roleTag: '現地の関係者',
+        text: `「気をつけてください！ 前方の物陰から敵の気配が近づいています！」`,
+      });
+      lines.push({
+        speaker: helperUnit.name,
+        roleTag: helperUnit.isPlayer ? '主人公' : ROLE_META[helperUnit.combatRole]?.label || '仲間',
+        text: `「数はそう多くない。${helperUnit.firstPerson}が前衛と呼吸を合わせて片付ける！」`,
+      });
+    }
+    return lines;
+  };
+
+  const handleRollStepDice = () => {
+    if (!saveData || !activeQuest) return;
+    const step = activeQuest.mission.steps[activeQuest.currentStepIndex];
+    if (!step) return;
+
+    const pAttr = getEffectiveAttributes(saveData);
+    const candidates = [
+      {
+        id: 'player',
+        name: saveData.profile.name,
+        firstPerson: saveData.profile.firstPerson || (saveData.profile.gender === 'male' ? '俺' : '私'),
+        isPlayer: true,
+        statVal: pAttr[step.checkStat] || 10,
+      },
+      ...(saveData.party || []).map((m) => ({
+        id: m.id,
+        name: m.name,
+        firstPerson: m.firstPerson,
+        combatRole: m.combatRole,
+        isPlayer: false,
+        statVal: getMemberEffectiveAttributes(m)[step.checkStat] || 10,
+      })),
+    ].sort((a, b) => b.statVal - a.statVal);
+
+    const bestHelper = candidates[0];
+    const escortBonus = saveData.escortCompanion ? 1 : 0;
+    const buffBonus = saveData.worldState?.activeDailyBuff === 'scout_sense' ? 1 : 0;
+    const statBonus = Math.max(1, Math.floor(bestHelper.statVal / 4)) + escortBonus + buffBonus;
+
+    const die1 = Math.floor(Math.random() * 6) + 1;
+    const die2 = Math.floor(Math.random() * 6) + 1;
+    const rawRoll = die1 + die2;
+    const totalRoll = rawRoll + statBonus;
+
+    const isFinalBoss = Boolean(step.isFinalBossStep) || activeQuest.currentStepIndex === activeQuest.mission.steps.length - 1;
+    let outcomeType = 'combat';
+    let titleLabel = '警戒突破・遭遇戦';
+    let summaryText = '前方に潜んでいた敵対勢力と遭遇し、戦闘に突入する！';
+    let foundLoot = null;
+    let foundYen = 0;
+
+    if (isFinalBoss) {
+      outcomeType = 'combat_boss';
+      titleLabel = '最終決戦・標的出現！';
+      summaryText = `ついに依頼の核心である「${activeQuest.mission.enemyName}」が姿を現した！`;
+    } else if (totalRoll >= 14) {
+      outcomeType = 'treasure';
+      titleLabel = '大成功・隠し財宝の発見！';
+      if (Math.random() < 0.65) {
+        foundLoot = rollDropLoot(false);
+        summaryText = `見事な観察と手際で、道中の隠し保管場所から「${foundLoot.name}」を発見した！（戦闘回避）`;
+      } else {
+        foundYen = 1200 + saveData.status.level * 450;
+        summaryText = `機転を利かせた進路選択で、忘れ去られた旅人の金貨袋（${formatYen(foundYen)}）を確保した！（戦闘回避）`;
+      }
+    } else if (totalRoll >= 11) {
+      outcomeType = 'smooth';
+      titleLabel = '成功・無傷での経路突破';
+      summaryText = '敵の巡回や仕掛けを鮮やかにやり過ごし、体力を温存したまま次の行程へ進んだ！';
+    } else if (totalRoll <= 6) {
+      outcomeType = 'ambush';
+      titleLabel = '不覚・伏兵の強襲！';
+      summaryText = '死角からの奇襲を受け、包囲された状態で戦闘が始まった！';
+    }
+
+    const lines = buildStepInteractionDialogue(step, bestHelper, outcomeType, foundLoot, foundYen);
+
+    setDicePopup({
+      step,
+      bestHelper,
+      die1,
+      die2,
+      statBonus,
+      totalRoll,
+      outcomeType,
+      titleLabel,
+      summaryText,
+      foundLoot,
+      foundYen,
+      needsCombat: outcomeType === 'combat' || outcomeType === 'combat_boss' || outcomeType === 'ambush',
+      combatResult: null,
+      dialogues: lines,
+    });
+  };
+
+  // AIに直近の戦闘の詳細描写を執筆させ、冒険者の手記にも保存する
+  const handleWriteBattleNarrativeWithAI = async () => {
+    if (!saveData || !battleReport || battleReport.isWritingNarrative) return;
+    setBattleReport((prev) => (prev ? { ...prev, isWritingNarrative: true } : prev));
+
+    const combatsText = (battleReport.combats || [])
+      .map((c, idx) => `【第${idx + 1}戦：${c.enemyName}（${c.outcome}）】${(c.logs || []).slice(-6).join(' / ')}`)
+      .join('\n');
+    const partyInfo =
+      saveData.party.length > 0
+        ? saveData.party.map((m) => `${m.name}（${ROLE_META[m.combatRole]?.label || '仲間'}）`).join('、')
+        : '単独行動';
+
+    const prompt = `中世ヨーロッパ風ファンタジーRPGの「戦闘ハイライト小説描写（250〜400文字程度）」を執筆してください。
+【主人公】${saveData.profile.name}（二つ名：${saveData.reputation.epithet.current} / 特徴：${saveData.profile.freeText.innateTraits}）
+【同行仲間】${partyInfo}
+【任務名】${battleReport.missionTitle}
+【戦闘経過ログ】
+${combatsText}
+
+実際の行動やスキル名・ピンチや連携を織り込み、臨場感あふれる戦記の一節として描写してください。`;
+
+    const schema = {
+      type: 'OBJECT',
+      properties: {
+        narrative: { type: 'STRING' },
+      },
+      required: ['narrative'],
+    };
+
+    const fallbackNarrative = buildFallbackBattleNarrative(
+      saveData,
+      battleReport.missionTitle,
+      battleReport.combats,
+      battleReport.allWon
+    );
+
+    const res = await callGeminiWithFallback(prompt, schema, () => ({ narrative: fallbackNarrative }));
+    const writtenText = (res?.narrative || '').trim() || fallbackNarrative;
+
+    const nextSave = safeClone(saveData);
+    nextSave.chronicle.unshift({
+      id: `chr_bat_${Date.now()}`,
+      day: nextSave.worldState.day,
+      tag: '戦記描写',
+      title: `激闘の記録：${battleReport.missionTitle}`,
+      text: writtenText,
+    });
+    setSaveData(nextSave);
+    setBattleReport((prev) =>
+      prev
+        ? {
+            ...prev,
+            narrativeText: writtenText,
+            isWritingNarrative: false,
+          }
+        : prev
+    );
+  };
+
+  // 行程途中での自主撤退
+  const handleAbandonActiveQuest = () => {
+    if (!saveData || !activeQuest) return;
+    const nextSave = safeClone(saveData);
+    activeQuest.pendingLoots.forEach((l) =>
+      nextSave.lootBag.push({ uid: `lt_${Date.now()}_${Math.random()}`, lootId: l.id })
+    );
+    activeQuest.pendingEquips.forEach((eq) => nextSave.inventoryEquipments.push(eq));
+    nextSave.worldState.yen += activeQuest.pendingYen;
+    const resolvedTitle = activeQuest.mission.title || 'ギルド依頼';
+    nextSave.worldState.dailyLogs.push(`依頼「${resolvedTitle}」の途中で撤退帰還した。`);
+    const gmId = activeQuest.mission.guildId || 'subjugation';
+
+    const endedEscort = nextSave.escortCompanion;
+    nextSave.escortCompanion = null;
+
+    setSaveData(nextSave);
+    setDicePopup(null);
+    setActiveQuest(null);
+
+    const popups = [
+      {
+        title: '途中撤退・帰還',
+        bullets: [
+          `依頼「${resolvedTitle}」を中断し街へ帰還`,
+          ...(activeQuest.pendingYen > 0 ? [`確保した臨時資金 ${formatYen(activeQuest.pendingYen)} を持ち帰り`] : []),
+          ...(activeQuest.pendingLoots.length > 0
+            ? [`確保した戦利品「${activeQuest.pendingLoots.map((l) => l.name).join('・')}」を持ち帰り`]
+            : []),
+        ],
+        dialogues: [
+          {
+            speaker: GUILD_META[gmId].master.name,
+            text: buildGuildMasterLine(gmId, 'retreat', { playerName: saveData.profile.name }),
+          },
+        ],
+      },
+    ];
+    if (endedEscort) {
+      popups.push({
+        title: '同行期間終了',
+        bullets: [`${endedEscort.name}との1回の同行が終了し、街で別れました`],
+        dialogues: [
+          {
+            speaker: endedEscort.name,
+            text: `「無事で戻れてよかったよ。今回の同行はここまでだね、また次の機会に声をかけてくれ！」`,
+          },
+        ],
+      });
+    }
+    enqueuePopups(popups);
+  };
+
+  // ==========================================================================
+  // 酒場・特命ミッション・1回同行・パーティ勧誘ハンドラ
+  // ==========================================================================
+  const handleToggleFavoriteCandidate = (idx) => {
+    const nextSave = safeClone(saveData);
+    const target = nextSave.tavernCandidates[idx];
+    if (!target) return;
+    target.isFavorite = !target.isFavorite;
+    setSaveData(nextSave);
+  };
+
+  const handleRefreshSingleTavernSlot = (idx) => {
+    const nextSave = safeClone(saveData);
+    const target = nextSave.tavernCandidates[idx];
+    if (!target) return;
+    if (target.isFavorite) {
+      enqueuePopups([
+        {
+          title: 'お気に入り固定中',
+          bullets: [`${target.name}は★お気に入りに登録されているため入れ替えられません`],
+          dialogues: [],
+        },
+      ]);
+      return;
+    }
+    const newCand = generateSingleTavernCandidate(nextSave.status.level, nextSave.profile.freeText.innateTraits);
+    nextSave.tavernCandidates[idx] = newCand;
+    setSaveData(nextSave);
+    enqueuePopups([
+      {
+        title: '新たな冒険者が来店',
+        bullets: [`酒場の席に「${newCand.name}」（${ROLE_META[newCand.combatRole].label}）がやって来ました`],
+        dialogues: [
+          {
+            speaker: newCand.name,
+            text: `「よお、隣の席いいかい？ ${newCand.firstPerson}は${newCand.name}。この街で面白い仕事を探しているところさ。」`,
+          },
+        ],
+      },
+    ]);
+  };
+
+  const handleStartPersonalMission = (npc) => {
+    if (!saveData || !npc) return;
+    if ((npc.affection || 0) < 200) {
+      enqueuePopups([
+        {
+          title: '受託条件未達',
+          bullets: [`特命ミッションの受託には好感度 200 以上が必要です（現在 ${npc.affection}/1000）`],
+          dialogues: [],
+        },
+      ]);
+      return;
+    }
+    const personalMission = buildPersonalMissionForNpc(npc, saveData);
+    setActiveTab('adventure');
+    setSelectedGuildTab('special');
+    handleStartMission(personalMission);
+  };
+
+  const handleRequestEscort = (npc) => {
+    if (!saveData || !npc) return;
+    if ((npc.affection || 0) < 200) {
+      enqueuePopups([
+        {
+          title: '同行条件未達',
+          bullets: [`同行を依頼するには好感度 200 以上が必要です（現在 ${npc.affection}/1000）`],
+          dialogues: [],
+        },
+      ]);
+      return;
+    }
+    if (!npc.goalContributed) {
+      enqueuePopups([
+        {
+          title: '特命ミッション未達成',
+          bullets: [
+            `${npc.name}の人生の目的にまだ貢献していません`,
+            `先に「特命ミッション」を達成して覚悟を固めてもらう必要があります`,
+          ],
+          dialogues: [
+            {
+              speaker: npc.name,
+              text: `「気持ちは嬉しいんだけど、${npc.firstPerson}にもまだ片付けなきゃならない人生の目的があってね……。一度その件に力を貸してくれたら、喜んで同行するよ！」`,
+            },
+          ],
+        },
+      ]);
+      return;
+    }
+    if (saveData.party.some((m) => m.id === npc.id)) {
+      enqueuePopups([
+        {
+          title: 'すでにパーティ参加中',
+          bullets: [`${npc.name}はすでに戦闘パーティメンバーとして同行しています`],
+          dialogues: [],
+        },
+      ]);
+      return;
+    }
+
+    const nextSave = safeClone(saveData);
+    nextSave.escortCompanion = {
+      id: npc.id,
+      name: npc.name,
+      gender: npc.gender,
+      firstPerson: npc.firstPerson,
+      roleLabel: npc.roleLabel || ROLE_META[npc.combatRole]?.label || '旅の同行者',
+      specialtyAndConnections: npc.freeText?.specialtyAndConnections || '',
+    };
+    setSaveData(nextSave);
+
+    enqueuePopups([
+      {
+        title: '同行受託完了！',
+        bullets: [
+          `${npc.name}が「同行者枠（非戦闘）」としてパーティに同行`,
+          '戦闘には参加せず、次の1回のミッション完了まで共に旅をします',
+          '道中のダイス判定に専門知識の助言ボーナス（+1）を付与',
+        ],
+        dialogues: [
+          {
+            speaker: npc.name,
+            text: `「いいとも、${saveData.profile.name}！ 次の1回の依頼、${npc.firstPerson}も一緒に同行させてもらうよ。戦いは任せることになるけど、道中の案内や目利きなら力になれるはずさ！」`,
+          },
+        ],
+      },
+    ]);
+  };
+
+  const handleRecruitCandidate = (idx) => {
+    const nextSave = safeClone(saveData);
+    const cand = nextSave.tavernCandidates[idx];
+    if (!cand) return;
+    if (cand.affection < 200) {
+      enqueuePopups([
+        {
+          title: '勧誘条件未達',
+          bullets: [`パーティ勧誘には好感度 200 以上が必要です（現在 ${cand.affection}/1000）`],
+          dialogues: [],
+        },
+      ]);
+      return;
+    }
+    if (!cand.goalContributed) {
+      enqueuePopups([
+        {
+          title: '特命ミッション未達成',
+          bullets: [
+            `${cand.name}の人生の目的にまだ貢献していません`,
+            `先に「特命ミッション」を達成して覚悟を固めてもらう必要があります`,
+          ],
+          dialogues: [
+            {
+              speaker: cand.name,
+              text: `「あんたとは話が合うけど、${cand.firstPerson}にはまだ片付けなきゃならない人生の目的があってな……。その一歩に手を貸してくれたら、迷わず背中を預けるよ！」`,
+            },
+          ],
+        },
+      ]);
+      return;
+    }
+    if (nextSave.party.length >= 3) {
+      enqueuePopups([
+        {
+          title: 'パーティ満員',
+          bullets: ['パーティメンバーは最大3名までです'],
+          dialogues: [],
+        },
+      ]);
+      return;
+    }
+
+    if (nextSave.escortCompanion?.id === cand.id) {
+      nextSave.escortCompanion = null;
+    }
+
+    nextSave.party.push(cand);
+    nextSave.tavernCandidates[idx] = generateSingleTavernCandidate(
+      nextSave.status.level,
+      nextSave.profile.freeText.innateTraits
+    );
+    nextSave.worldState.dailyLogs.push(`${cand.name}（${ROLE_META[cand.combatRole].label}）をパーティに迎え入れた。`);
+    nextSave.chronicle.unshift({
+      id: `chr_rec_${Date.now()}`,
+      day: nextSave.worldState.day,
+      tag: '仲間加入',
+      title: `${cand.name}がパーティに加入`,
+      text: `悲願を分かち合った${cand.name}が正式なパーティメンバーとして加わった。`,
+    });
+
+    setSaveData(nextSave);
+    enqueuePopups([
+      {
+        title: '仲間加入！',
+        bullets: [
+          `${cand.name}（${ROLE_META[cand.combatRole].label} Lv.${cand.level}）がパーティに加入しました`,
+          '「編成・人物」タブから隊列・装備・スキルを確認できます',
+        ],
+        dialogues: [
+          {
+            speaker: cand.name,
+            text: `「改めてよろしく頼むよ、${nextSave.profile.name}！ あんたと一緒なら、どんな修羅場だって乗り越えられる気がするんだ！」`,
+          },
+        ],
+      },
+    ]);
+  };
+
+  // ==========================================================================
+  // 宿泊・一日の終わりの物語生成（3テーマ ＋ 手記を綴らないオプション）
+  // ==========================================================================
+  const handleSleepAtLodging = async (spot) => {
+    if (!saveData || isGenerating) return;
+    if (saveData.worldState.yen < spot.cost) {
+      enqueuePopups([
+        {
+          title: '宿泊費不足',
+          bullets: [`宿泊には ${formatYen(spot.cost)} が必要です`],
+          dialogues: [],
+        },
+      ]);
+      return;
+    }
+    if (spot.minFame && saveData.reputation.fame < spot.minFame) {
+      enqueuePopups([
+        {
+          title: '知名度不足',
+          bullets: [`この宿に泊まるには知名度 ${spot.minFame} 以上が必要です（現在 ${saveData.reputation.fame}）`],
+          dialogues: [],
+        },
+      ]);
+      return;
+    }
+
+    const skipStory = selectedStoryTheme === 'no_story';
+    if (!skipStory) {
+      setIsGenerating(true);
+      setLoadingLabel(`${spot.name}で一夜を過ごし、一日の物語を綴っています...`);
+    }
+
+    const nextSave = safeClone(saveData);
+    nextSave.worldState.yen -= spot.cost;
+    const finishedDay = nextSave.worldState.day;
+    nextSave.worldState.day += 1;
+    nextSave.worldState.missionsToday = 0;
+    nextSave.worldState.talksToday = 0;
+    nextSave.worldState.activeDailyBuff = spot.buffType === 'none' ? null : spot.buffType;
+
+    const healUnit = (resObj) => {
+      resObj.hp.current = Math.min(resObj.hp.max, Math.max(resObj.hp.current, Math.round(resObj.hp.max * spot.hpRate)));
+      resObj.sp.current = Math.min(resObj.sp.max, Math.max(resObj.sp.current, Math.round(resObj.sp.max * spot.spRate)));
+      resObj.mp.current = Math.min(resObj.mp.max, Math.max(resObj.mp.current, Math.round(resObj.mp.max * spot.mpRate)));
+    };
+    healUnit(nextSave.status.resources);
+    nextSave.party.forEach((m) => healUnit(m.resources));
+
+    nextSave.status.condition = spot.cost >= 3500 ? 'great' : spot.cost >= 1000 ? 'good' : 'tired';
+    nextSave.status.mood = spot.cost >= 3500 ? 'high' : 'calm';
+
+    if (nextSave.worldState.day % 30 === 0) {
+      nextSave.worldEvents.current.major = generateWorldEvent('major', nextSave.worldState.day);
+    }
+    if (nextSave.worldState.day % 5 === 0) {
+      nextSave.worldEvents.current.minor = generateWorldEvent('minor', nextSave.worldState.day);
+    }
+
+    if (skipStory) {
+      nextSave.worldState.dailyLogs = [`${nextSave.worldState.day}日目：${spot.name}で目覚め、新たな一日が始まった。`];
+      setSaveData(nextSave);
+      enqueuePopups([
+        {
+          title: `${nextSave.worldState.day}日目の朝を迎えた`,
+          bullets: [
+            `${spot.name}で休息をとり、心身を回復しました`,
+            `翌日の効果：${spot.buffLabel}`,
+            '本日の依頼行動回数（3回）・会話回数（10回）が回復しました',
+          ],
+          dialogues: [],
+        },
+      ]);
+      return;
+    }
+
+    const themeObj = STORY_THEMES[selectedStoryTheme] || STORY_THEMES.human_drama;
+    const logsText = (nextSave.worldState.dailyLogs || []).join(' / ');
+    const partySummary =
+      nextSave.party.length > 0
+        ? nextSave.party.map((m) => `${m.name}（${m.freeText?.specialtyAndConnections || ''}）`).join('、')
+        : '単独行動';
+
+    const prompt = `中世ヨーロッパ風ファンタジーRPGの「一日の終わりの物語（600〜850文字程度）」を執筆してください。
+【テーマ】${themeObj.label}（${themeObj.desc}）
+【主人公】${nextSave.profile.name}（二つ名：${nextSave.reputation.epithet.current} / 目的：${nextSave.profile.freeText.lifeGoal} / 専門：${nextSave.profile.freeText.specialtyAndConnections}）
+【仲間】${partySummary}
+【宿泊地】${spot.name}
+【${finishedDay}日目の出来事】${logsText}`;
+
+    const schema = {
+      type: 'OBJECT',
+      properties: {
+        title: { type: 'STRING' },
+        story: { type: 'STRING' },
+      },
+      required: ['title', 'story'],
+    };
+
+    const res = await callGeminiWithFallback(prompt, schema, () => ({
+      title: `${finishedDay}日目の夜：${spot.name}の灯火の下で`,
+      story: `${finishedDay}日目の長い一日を終え、${nextSave.profile.name}は「${spot.name}」で静かに息をついた。${logsText}。窓の外には城塞都市の石畳を照らす月明かりが広がり、遠くで夜警の鐘が澄んだ音を響かせている。武具の油を差し、今日の出来事と出会った人々の言葉を思い返しながら、${nextSave.profile.name}は自身の志である「${nextSave.profile.freeText.lifeGoal}」への道を改めて胸に刻み、翌朝の新たな旅立ちに備えて深い眠りについた。`,
+    }));
+
+    const storyTitle = res?.title || `${finishedDay}日目の夜の記録`;
+    const storyBody = res?.story || '静かな夜が過ぎ、新しい朝が訪れた。';
+
+    nextSave.chronicle.unshift({
+      id: `chr_night_${Date.now()}`,
+      day: finishedDay,
+      tag: '一日の物語',
+      title: storyTitle,
+      text: storyBody,
+    });
+    nextSave.worldState.dailyLogs = [`${nextSave.worldState.day}日目：${spot.name}で目覚め、新たな一日が始まった。`];
+
+    setSaveData(nextSave);
+    setIsGenerating(false);
+    setNightStoryModal({
+      day: finishedDay,
+      spotName: spot.name,
+      buffLabel: spot.buffLabel,
+      title: storyTitle,
+      story: storyBody,
+    });
+  };
+
+  // ==========================================================================
+  // 初期キャラクター作成画面（saveData === null）
+  // ==========================================================================
+  if (!saveData) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4 font-sans">
+        <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-2xl space-y-4">
+          <div className="flex items-start justify-between gap-2 border-b border-slate-800 pb-3">
+            <div>
+              <div className="text-[10px] font-bold tracking-widest text-amber-400 uppercase">CHRONICLE OF GUILDS</div>
+              <h1 className="text-lg font-extrabold text-slate-100 mt-0.5">ギルド年代記 — 冒険者登録</h1>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowImportBox((prev) => !prev)}
+              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-300 shrink-0"
+            >
+              {showImportBox ? '閉じる' : '記録復元'}
+            </button>
+          </div>
+
+          {showImportBox && (
+            <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2 text-xs">
+              <div className="font-bold text-amber-300">保存済みJSONファイルから冒険を再開</div>
+              <input
+                type="file"
+                accept=".json,application/json"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    try {
+                      const parsed = JSON.parse(String(reader.result || ''));
+                      const clean = sanitizeSaveData(parsed);
+                      if (clean) {
+                        setSaveData(clean);
+                        setShowImportBox(false);
+                      }
+                    } catch (_err) {
+                      // ignore invalid file
+                    }
+                  };
+                  reader.readAsText(file);
+                }}
+                className="block w-full text-[11px] text-slate-300 file:mr-2 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:bg-amber-600 file:text-slate-950 file:font-bold"
+              />
+            </div>
+          )}
+
+          <form onSubmit={handleCreateCharacter} className="space-y-3">
+            <div className="grid grid-cols-3 gap-2">
+              <div className="col-span-2">
+                <label className="block text-xs font-bold text-slate-300 mb-1">冒険者の名前</label>
+                <input
+                  type="text"
+                  value={createName}
+                  onChange={(e) => setCreateName(e.target.value)}
+                  placeholder="例：アレン"
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 focus:border-amber-400 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-300 mb-1">性別</label>
+                <div className="grid grid-cols-2 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setCreateGender('male')}
+                    className={`py-2 rounded-lg text-xs font-extrabold border transition ${
+                      createGender === 'male'
+                        ? 'bg-sky-950 border-sky-400 text-sky-200'
+                        : 'bg-slate-950 border-slate-700 text-slate-400'
+                    }`}
+                  >
+                    男
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCreateGender('female')}
+                    className={`py-2 rounded-lg text-xs font-extrabold border transition ${
+                      createGender === 'female'
+                        ? 'bg-rose-950 border-rose-400 text-rose-200'
+                        : 'bg-slate-950 border-slate-700 text-slate-400'
+                    }`}
+                  >
+                    女
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-amber-200 mb-1">① 人生の目的（自由記述）</label>
+              <textarea
+                rows={2}
+                value={createGoal}
+                onChange={(e) => setCreateGoal(e.target.value)}
+                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 focus:border-amber-400 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-sky-200 mb-1">② 成長方針・戦い方（自由記述）</label>
+              <textarea
+                rows={2}
+                value={createStrategy}
+                onChange={(e) => setCreateStrategy(e.target.value)}
+                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 focus:border-amber-400 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-emerald-200 mb-1">③ 心身の特徴・素質（自由記述）</label>
+              <textarea
+                rows={2}
+                value={createTraits}
+                onChange={(e) => setCreateTraits(e.target.value)}
+                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 focus:border-amber-400 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-bold text-purple-200">④ 専門・コネ（得意領域や意外な人脈）</label>
+                <button
+                  type="button"
+                  onClick={() => setCreateSpecialty(pickRandomSpecialtyConnection())}
+                  className="text-[10px] font-bold text-amber-300 hover:underline"
+                >
+                  意外な専門/コネを提案
+                </button>
+              </div>
+              <textarea
+                rows={2}
+                value={createSpecialty}
+                onChange={(e) => setCreateSpecialty(e.target.value)}
+                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 focus:border-amber-400 focus:outline-none"
+              />
+              <p className="text-[10px] text-slate-400 mt-1">
+                ※記述した内容が能力成長・初期リソース・酒場の仲間との初期相性に反映されます。
+              </p>
+            </div>
+
+            <button
+              type="submit"
+              className="w-full py-3 rounded-xl bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-500 hover:to-amber-400 text-slate-950 font-extrabold text-sm shadow-lg transition"
+            >
+              羊皮紙に署名して冒険を始める（支度金 25,000円）
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  // ==========================================================================
+  // メイン画面データ展開
+  // ==========================================================================
+  const {
+    profile,
+    status,
+    reputation,
+    guilds,
+    worldState,
+    equipments,
+    skills,
+    party = [],
+    escortCompanion = null,
+    tavernCandidates = [],
+    npcs = [],
+    worldEvents,
+    chronicle = [],
+    boardMissions = [],
+    specialMissions = [],
+  } = saveData;
+
+  const effAttr = getEffectiveAttributes(saveData);
+  const condMeta = CONDITION_META[status.condition] || CONDITION_META.good;
+  const moodMeta = MOOD_META[status.mood] || MOOD_META.calm;
+  const minorEvt = worldEvents.current.minor;
+  const majorEvt = worldEvents.current.major;
+
+  const rosterSlots = [
+    {
+      id: 'player',
+      name: profile.name,
+      level: status.level,
+      exp: status.exp,
+      nextLevelExp: status.nextLevelExp,
+      hp: status.resources.hp,
+      formation: profile.formation || 'middle',
+    },
+    party[0]
+      ? {
+          id: party[0].id,
+          name: party[0].name,
+          level: party[0].level,
+          exp: party[0].exp,
+          nextLevelExp: party[0].nextLevelExp,
+          hp: party[0].resources.hp,
+          formation: party[0].formation || 'front',
+        }
+      : null,
+    party[1]
+      ? {
+          id: party[1].id,
+          name: party[1].name,
+          level: party[1].level,
+          exp: party[1].exp,
+          nextLevelExp: party[1].nextLevelExp,
+          hp: party[1].resources.hp,
+          formation: party[1].formation || 'middle',
+        }
+      : null,
+    party[2]
+      ? {
+          id: party[2].id,
+          name: party[2].name,
+          level: party[2].level,
+          exp: party[2].exp,
+          nextLevelExp: party[2].nextLevelExp,
+          hp: party[2].resources.hp,
+          formation: party[2].formation || 'back',
+        }
+      : null,
+  ];
+
+  const currentPopup = popupQueue[0] || null;
+
+  // 特命タブ用の統合データ計算（裏情報依頼 ＋ 好感度200以上で解放済みの個人特命）
+  const allPersonalCandidates = [
+    ...party.map((m) => ({ ...m, sourceLabel: 'パーティ仲間' })),
+    ...tavernCandidates.map((c) => ({ ...c, sourceLabel: '酒場の冒険者' })),
+    ...npcs.map((n) => ({ ...n, sourceLabel: n.roleLabel || '街の職人' })),
+  ];
+  const unlockedPersonalNpcs = allPersonalCandidates.filter((u) => (u.affection || 0) >= 200);
+  const lockedPersonalNpcs = allPersonalCandidates.filter((u) => (u.affection || 0) < 200);
+  const totalSpecialAvailableCount =
+    specialMissions.length + unlockedPersonalNpcs.filter((u) => !u.goalContributed).length;
+
+  const renderEquipmentSpecs = (eq) => {
+    if (!eq) return null;
+    const rMeta = EQUIPMENT_RARITY_META[eq.rarity] || EQUIPMENT_RARITY_META.common;
+    const enhLv = eq.enhanceLevel || 0;
+    const enhRatio = eq.enhanceBonusRatio || enhLv * 0.12;
+    const mult = 1 + enhRatio;
+    const statEntries = Object.entries(eq.stats || {}).filter(([, val]) => Number(val) > 0);
+
+    return (
+      <div className="space-y-1 mt-1">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className={`px-1.5 py-0.5 rounded border text-[9px] font-extrabold ${rMeta.badge}`}>
+            {rMeta.label}
+          </span>
+          {enhLv > 0 && (
+            <span className="px-1.5 py-0.5 rounded bg-amber-950/90 border border-amber-400/50 text-amber-300 text-[9px] font-mono font-bold">
+              鍛錬+{enhLv}（性能+{Math.round(enhRatio * 100)}%）
+            </span>
+          )}
+          {eq.passive?.label && (
+            <span className="px-1.5 py-0.5 rounded bg-purple-950/80 border border-purple-400/40 text-purple-200 text-[9px] font-bold">
+              ★{eq.passive.label}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1.5 flex-wrap text-[10px]">
+          {statEntries.length > 0 ? (
+            statEntries.map(([k, rawVal]) => {
+              const effVal = Math.round(rawVal * mult);
+              return (
+                <span
+                  key={k}
+                  className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-sky-200 font-mono"
+                >
+                  {STAT_META[k]?.label || k} +{effVal}
+                  {enhLv > 0 && effVal > rawVal ? ` (元${rawVal})` : ''}
+                </span>
+              );
+            })
+          ) : (
+            <span className="text-slate-500">能力補正なし</span>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col items-center font-sans pb-20">
+      <div className="w-full max-w-md flex flex-col min-h-screen bg-slate-900/60 border-x border-slate-800/80 shadow-2xl">
+        {/* ==================== 上部固定ステータスHUD ==================== */}
+        <header className="sticky top-0 z-30 bg-slate-950/95 backdrop-blur border-b border-slate-800 px-2.5 py-2 space-y-1.5">
+          {/* 1段目：日数・二つ名・所持金・行動回数 */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0 flex items-center gap-1.5 text-[10px]">
+              <span className="font-extrabold text-amber-300 shrink-0">{worldState.day}日目</span>
+              <span className="text-slate-600">|</span>
+              <span className="text-slate-300 font-bold truncate">{reputation.epithet.current}</span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0 text-[10px]">
+              <button
+                type="button"
+                onClick={() => setActiveTab('rest')}
+                title={
+                  !aiState.hasKey
+                    ? 'AI未設定（定型文）：休息タブで設定'
+                    : aiState.status.state === 'error'
+                    ? `AIエラー：${aiState.status.message}`
+                    : 'AI有効'
+                }
+                className={`px-1.5 py-0.5 rounded border font-bold ${
+                  !aiState.hasKey
+                    ? 'bg-slate-900 border-slate-700 text-slate-500'
+                    : aiState.status.state === 'error'
+                    ? 'bg-rose-950 border-rose-500/60 text-rose-200'
+                    : 'bg-emerald-950 border-emerald-500/50 text-emerald-200'
+                }`}
+              >
+                AI
+              </button>
+              <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300 font-mono">
+                行動 {worldState.missionsToday || 0}/{worldState.maxMissionsPerDay || 3}
+              </span>
+              <span className="font-mono font-extrabold text-amber-300">{formatYen(worldState.yen)}</span>
+            </div>
+          </div>
+
+          {/* 2段目：パーティ4人分のコンパクトHPバー（1行4列） */}
+          <div className="grid grid-cols-4 gap-1">
+            {rosterSlots.map((slotUnit, idx) => {
+              if (!slotUnit) {
+                return (
+                  <div
+                    key={`hp_empty_${idx}`}
+                    className="bg-slate-900/40 border border-slate-800/60 rounded px-1.5 py-1 flex items-center justify-center text-[9px] text-slate-600"
+                  >
+                    空き枠
+                  </div>
+                );
+              }
+              const hpPct = Math.max(0, Math.min(100, Math.round((slotUnit.hp.current / Math.max(1, slotUnit.hp.max)) * 100)));
+              const posShort = slotUnit.formation === 'front' ? '前' : slotUnit.formation === 'back' ? '後' : '中';
+              return (
+                <div
+                  key={`hp_${slotUnit.id}`}
+                  onClick={() => {
+                    setSelectedRosterId(slotUnit.id);
+                    setActiveTab('party');
+                  }}
+                  className="bg-slate-900/90 border border-slate-800 rounded px-1.5 py-0.5 cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-0.5 text-[9px] leading-tight">
+                    <span className="font-bold text-slate-200 truncate">{slotUnit.name}</span>
+                    <span className="text-[8px] text-amber-300/90 shrink-0">[{posShort}]</span>
+                  </div>
+                  <div className="w-full h-1 bg-slate-800 rounded-full overflow-hidden mt-0.5">
+                    <div
+                      className={`h-full transition-all ${
+                        hpPct <= 25 ? 'bg-rose-500' : hpPct <= 55 ? 'bg-amber-400' : 'bg-emerald-400'
+                      }`}
+                      style={{ width: `${hpPct}%` }}
+                    />
+                  </div>
+                  <div className="text-[8px] text-right text-slate-400 font-mono leading-none mt-0.5">
+                    {slotUnit.hp.current}/{slotUnit.hp.max}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* 3段目：パーティ4人分のコンパクト経験値バー（1行4列） */}
+          <div className="grid grid-cols-4 gap-1">
+            {rosterSlots.map((slotUnit, idx) => {
+              if (!slotUnit) {
+                return (
+                  <div
+                    key={`exp_empty_${idx}`}
+                    className="bg-slate-900/30 border border-slate-800/40 rounded px-1.5 py-0.5 text-center text-[8px] text-slate-700"
+                  >
+                    ---
+                  </div>
+                );
+              }
+              const expPct = Math.max(
+                0,
+                Math.min(100, Math.round(((slotUnit.exp || 0) / Math.max(1, slotUnit.nextLevelExp || 100)) * 100))
+              );
+              return (
+                <div
+                  key={`exp_${slotUnit.id}`}
+                  onClick={() => {
+                    setSelectedRosterId(slotUnit.id);
+                    setActiveTab('party');
+                  }}
+                  className="bg-slate-900/80 border border-slate-800/80 rounded px-1.5 py-0.5 cursor-pointer"
+                >
+                  <div className="flex items-center justify-between text-[8px] leading-tight text-sky-300 font-mono">
+                    <span>Lv.{slotUnit.level}</span>
+                    <span>{expPct}%</span>
+                  </div>
+                  <div className="w-full h-1 bg-slate-800 rounded-full overflow-hidden mt-0.5">
+                    <div className="h-full bg-sky-400 transition-all" style={{ width: `${expPct}%` }} />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* 3.5段目：非戦闘同行者（1回限り同行）がいる場合のコンパクト通知バー */}
+          {escortCompanion && (
+            <div className="bg-indigo-950/80 border border-indigo-500/40 rounded px-2 py-0.5 flex items-center justify-between text-[10px]">
+              <span className="font-bold text-indigo-200 truncate">
+                同行中：{escortCompanion.name}（非戦闘・次の依頼完了まで）
+              </span>
+              <span className="text-[9px] text-indigo-300 shrink-0 ml-1">知見補正+1</span>
+            </div>
+          )}
+
+          {/* 4段目：各タブの内部タブ */}
+          {activeTab === 'adventure' && (
+            <div className="grid grid-cols-5 gap-1 pt-0.5">
+              {[
+                ...Object.values(GUILD_META).map((g) => ({ id: g.id, label: g.short, badgeCount: 0 })),
+                { id: 'special', label: '特命', badgeCount: totalSpecialAvailableCount },
+              ].map((tabItem) => (
+                <button
+                  key={tabItem.id}
+                  type="button"
+                  onClick={() => setSelectedGuildTab(tabItem.id)}
+                  className={`py-1 px-0.5 rounded-lg text-[10px] font-extrabold border transition flex items-center justify-center gap-0.5 ${
+                    selectedGuildTab === tabItem.id
+                      ? tabItem.id === 'special'
+                        ? 'bg-purple-500/25 border-purple-400 text-purple-200'
+                        : 'bg-amber-500/20 border-amber-400 text-amber-200'
+                      : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <span>{tabItem.label}</span>
+                  {tabItem.badgeCount > 0 && (
+                    <span className="px-1 rounded-full bg-amber-400 text-slate-950 text-[8px] font-mono font-extrabold leading-tight">
+                      {tabItem.badgeCount}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {activeTab === 'town' && (
+            <div className="grid grid-cols-4 gap-1 pt-0.5">
+              {[
+                { id: 'tavern', label: '酒場' },
+                { id: 'weapon', label: '武器屋' },
+                { id: 'armor', label: '防具屋' },
+                { id: 'accessory', label: '装飾屋' },
+              ].map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setTownSubTab(t.id)}
+                  className={`py-1 rounded-lg text-[10px] font-extrabold border transition ${
+                    townSubTab === t.id
+                      ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                      : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {activeTab === 'talk' && (
+            <div className="flex items-center justify-between text-[10px] text-slate-400 pt-0.5 px-1">
+              <span>自由記述チャット＆贈り物</span>
+              <span className="font-mono font-bold text-amber-300">
+                本日の会話：{worldState.talksToday || 0} / {worldState.maxTalksPerDay || 10} 回
+              </span>
+            </div>
+          )}
+
+          {activeTab === 'party' && (
+            <div className="grid grid-cols-4 gap-1 pt-0.5">
+              {[
+                { id: 'status', label: 'ステータス' },
+                { id: 'formation', label: '隊列・戦略' },
+                { id: 'equip', label: '装備' },
+                { id: 'skill', label: 'スキル' },
+              ].map((sub) => (
+                <button
+                  key={sub.id}
+                  type="button"
+                  onClick={() => setPartySubTab(sub.id)}
+                  className={`py-1 rounded-lg text-[10px] font-extrabold border transition ${
+                    partySubTab === sub.id
+                      ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                      : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {sub.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {activeTab === 'rest' && (
+            <div className="flex items-center justify-between text-[10px] pt-0.5 px-1">
+              <span className={`px-1.5 py-0.5 rounded border font-bold ${condMeta.badge}`}>
+                体調：{condMeta.label}
+              </span>
+              <span className={`px-1.5 py-0.5 rounded border font-bold ${moodMeta.badge}`}>
+                気分：{moodMeta.label}
+              </span>
+              <span className="text-slate-400">知名度：{reputation.fame}</span>
+            </div>
+          )}
+        </header>
+
+        {/* ==================== メインコンテンツ領域 ==================== */}
+        <main className="flex-1 p-3 space-y-3">
+          {/* ==================== 1. 冒険・依頼タブ ==================== */}
+          {activeTab === 'adventure' && (
+            <div className="space-y-3">
+              {/* 進行中の依頼 */}
+              {activeQuest && (
+                <section className="bg-slate-900 border-2 border-amber-400/70 rounded-2xl p-3.5 space-y-3 shadow-xl">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-[10px] font-extrabold text-amber-300 uppercase">
+                        依頼進行中（行程 {activeQuest.currentStepIndex + 1} / {activeQuest.mission.steps.length}）
+                      </div>
+                      <h2 className="text-sm font-extrabold text-slate-100 mt-0.5">{activeQuest.mission.title}</h2>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleAbandonActiveQuest}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-950 border border-slate-700 hover:border-rose-500/50 text-[10px] font-bold text-slate-300 hover:text-rose-200 shrink-0"
+                    >
+                      途中撤退
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-4 gap-1">
+                    {activeQuest.mission.steps.map((st, idx) => (
+                      <div
+                        key={`prog_${idx}`}
+                        className={`h-1.5 rounded-full ${
+                          idx < activeQuest.currentStepIndex
+                            ? 'bg-emerald-400'
+                            : idx === activeQuest.currentStepIndex
+                            ? 'bg-amber-400 animate-pulse'
+                            : 'bg-slate-800'
+                        }`}
+                      />
+                    ))}
+                  </div>
+
+                  {(() => {
+                    const curStep = activeQuest.mission.steps[activeQuest.currentStepIndex];
+                    if (!curStep) return null;
+                    const checkLabel = STAT_META[curStep.checkStat]?.label || '能力';
+                    return (
+                      <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-extrabold text-amber-200">{curStep.name}</span>
+                          <span className="px-2 py-0.5 rounded bg-sky-950 border border-sky-500/40 text-sky-200 text-[10px] font-bold shrink-0">
+                            判定補正：{checkLabel}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-300 leading-relaxed">{curStep.desc}</p>
+                        <div className="flex items-center justify-between text-[10px] text-slate-400 pt-1 border-t border-slate-900">
+                          <span>関連人物・標的：{curStep.relatedPerson || '現地の案内人'}</span>
+                          <span>
+                            道中確保：{formatYen(activeQuest.pendingYen)} / 品{activeQuest.pendingLoots.length + activeQuest.pendingEquips.length}点
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  <button
+                    type="button"
+                    onClick={handleRollStepDice}
+                    className="w-full py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 hover:to-amber-300 text-slate-950 font-extrabold text-xs shadow-lg transition"
+                  >
+                    運命のダイスを振って行程を進める
+                  </button>
+                </section>
+              )}
+
+              {/* 直近の戦闘結果レポート */}
+              {!activeQuest && battleReport && (
+                <section className="bg-slate-900 border border-slate-700 rounded-2xl p-3.5 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-extrabold text-amber-300">直近の遠征記録：{battleReport.missionTitle}</span>
+                    <button
+                      type="button"
+                      onClick={() => setBattleReport(null)}
+                      className="text-[10px] text-slate-400 hover:text-slate-200 px-2 py-0.5 rounded bg-slate-800 shrink-0"
+                    >
+                      閉じる
+                    </button>
+                  </div>
+
+                  {battleReport.narrativeText && (
+                    <div className="bg-slate-950 border border-amber-400/40 rounded-xl p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-extrabold text-amber-300 tracking-wide">
+                          【戦いの描写・戦記】
+                        </span>
+                        {Array.isArray(battleReport.combats) && battleReport.combats.length > 0 && (
+                          <button
+                            type="button"
+                            disabled={battleReport.isWritingNarrative}
+                            onClick={handleWriteBattleNarrativeWithAI}
+                            className="px-2 py-0.5 rounded-lg bg-amber-600/25 hover:bg-amber-600/40 border border-amber-400/50 text-[10px] font-bold text-amber-200 disabled:opacity-50"
+                          >
+                            {battleReport.isWritingNarrative
+                              ? '戦記を執筆中...'
+                              : 'AIで詳細描写を綴る（手記に保存）'}
+                          </button>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-200 leading-relaxed whitespace-pre-wrap">
+                        {battleReport.narrativeText}
+                      </p>
+                    </div>
+                  )}
+
+                  <div className="space-y-1 text-[11px] text-slate-300">
+                    {(battleReport.summaryNotes || []).map((note, i) => (
+                      <div key={`bn_${i}`}>・{note}</div>
+                    ))}
+                  </div>
+                  {Array.isArray(battleReport.combats) && battleReport.combats.length > 0 && (
+                    <details className="bg-slate-950 border border-slate-800 rounded-xl p-2.5">
+                      <summary className="cursor-pointer text-[11px] font-bold text-sky-300">
+                        戦闘経過ログを見る（全{battleReport.combats.length}戦）
+                      </summary>
+                      <div className="mt-2 space-y-2 max-h-48 overflow-y-auto text-[10px] text-slate-300">
+                        {battleReport.combats.map((c, ci) => (
+                          <div key={`cb_${ci}`} className="border-t border-slate-800 pt-1.5 space-y-0.5">
+                            <div className="font-bold text-amber-200">
+                              第{ci + 1}戦：{c.enemyName}（{c.outcome === 'victory' ? '勝利' : c.outcome === 'retreat' ? '撤退' : '敗北'}）
+                            </div>
+                            {(c.logs || []).map((line, li) => (
+                              <div key={`cl_${ci}_${li}`} className="leading-relaxed">
+                                {line}
+                              </div>
+                            ))}
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  )}
+                </section>
+              )}
+
+              {/* 「特命」内部タブ */}
+              {!activeQuest && selectedGuildTab === 'special' && (
+                <section className="space-y-3">
+                  <div className="bg-slate-900 border border-purple-500/40 rounded-2xl p-3 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-xs font-extrabold text-purple-200">
+                        酒場で入手した裏情報ミッション（{specialMissions.length}件）
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTownSubTab('tavern');
+                          setActiveTab('town');
+                        }}
+                        className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] font-bold text-amber-300"
+                      >
+                        酒場で情報を探す
+                      </button>
+                    </div>
+
+                    {specialMissions.length === 0 ? (
+                      <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 text-center text-[11px] text-slate-500">
+                        酒場店主バーンズから購入した裏情報依頼はありません。
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {specialMissions.map((sm) => (
+                          <div
+                            key={sm.id}
+                            className="bg-slate-950 border border-purple-500/30 rounded-xl p-2.5 space-y-1.5"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="font-extrabold text-purple-200">{sm.title}</div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextSave = safeClone(saveData);
+                                  nextSave.specialMissions = nextSave.specialMissions.filter((x) => x.id !== sm.id);
+                                  setSaveData(nextSave);
+                                }}
+                                className="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-950 text-[10px] text-slate-400 hover:text-rose-200 shrink-0"
+                              >
+                                破棄
+                              </button>
+                            </div>
+                            <p className="text-[11px] text-slate-300 leading-relaxed">{sm.description}</p>
+                            <div className="text-[10px] text-slate-400">
+                              達成条件：{sm.clearCondition}
+                            </div>
+                            <div className="flex items-center justify-between pt-1">
+                              <span className="text-[11px] font-mono font-extrabold text-amber-300">
+                                報酬：{formatYen(sm.rewardYen)}（全{sm.steps?.length || 3}行程）
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleStartMission(sm)}
+                                className="px-3.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-extrabold text-xs"
+                              >
+                                特殊依頼に出撃
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="bg-slate-900 border border-amber-500/40 rounded-2xl p-3 space-y-2.5 text-xs">
+                    <div>
+                      <h2 className="text-xs font-extrabold text-amber-200">
+                        仲間の悲願に挑む個人特命ミッション（{unlockedPersonalNpcs.length}件解放中）
+                      </h2>
+                      <p className="text-[10px] text-slate-400 mt-0.5">
+                        好感度200以上の人物の「人生の目的」に挑む高難度任務。達成すると勧誘・1回同行が解放されます。
+                      </p>
+                    </div>
+
+                    {unlockedPersonalNpcs.length === 0 ? (
+                      <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 text-center text-[11px] text-slate-500">
+                        現在解放されている個人特命はありません。「会話」や贈り物で好感度を200以上にすると出現します。
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {unlockedPersonalNpcs.map((npc) => {
+                          const pMission = buildPersonalMissionForNpc(npc, saveData);
+                          return (
+                            <div
+                              key={pMission.id}
+                              className="bg-slate-950 border border-amber-500/30 rounded-xl p-2.5 space-y-1.5"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div>
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 text-[9px] font-bold">
+                                      {npc.sourceLabel}
+                                    </span>
+                                    {npc.goalContributed && (
+                                      <span className="px-1.5 py-0.5 rounded bg-emerald-950 border border-emerald-500/40 text-emerald-300 text-[9px] font-bold">
+                                        目的貢献済
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="font-extrabold text-amber-200 mt-1">{pMission.title}</div>
+                                </div>
+                                <span className="px-2 py-0.5 rounded bg-rose-950/80 border border-rose-500/40 text-rose-200 font-mono text-[10px] font-bold shrink-0">
+                                  危険Lv.{pMission.enemyLevel}
+                                </span>
+                              </div>
+
+                              <p className="text-[11px] text-slate-300 leading-relaxed">{pMission.description}</p>
+                              <div className="text-[10px] text-slate-400">
+                                達成条件：{pMission.clearCondition}
+                              </div>
+
+                              <div className="flex items-center justify-between pt-1">
+                                <span className="text-[11px] font-mono font-extrabold text-amber-300">
+                                  報酬：{formatYen(pMission.rewardYen)}（全3行程）
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleStartMission(pMission)}
+                                  className="px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-slate-950 font-extrabold text-xs"
+                                >
+                                  特命に出撃
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {lockedPersonalNpcs.length > 0 && (
+                      <div className="border-t border-slate-800 pt-2 space-y-1">
+                        <div className="text-[10px] font-bold text-slate-400">未解放の特命候補（要好感度200）：</div>
+                        <div className="flex flex-wrap gap-1">
+                          {lockedPersonalNpcs.map((npc) => (
+                            <button
+                              key={`lock_${npc.id}`}
+                              type="button"
+                              onClick={() => {
+                                setTalkTargetId(npc.id);
+                                setActiveTab('talk');
+                              }}
+                              className="px-2 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 text-[10px] text-slate-300"
+                            >
+                              {npc.name}（好感度 {npc.affection || 0}/200）
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </section>
+              )}
+
+              {/* 選択中ギルドのギルド長＆依頼掲示板 */}
+              {!activeQuest && selectedGuildTab !== 'special' && (() => {
+                const gMeta = GUILD_META[selectedGuildTab] || GUILD_META.subjugation;
+                const gState = guilds[selectedGuildTab] || { rankIndex: 0, contribution: 0, nextContrib: 100 };
+                const rankLabel = RANK_LABELS[gState.rankIndex] || 'G3';
+                const guildMissions = boardMissions.filter((m) => m.guildId === selectedGuildTab);
+
+                return (
+                  <section className="space-y-2.5">
+                    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-1.5">
+                            <span className={`text-xs font-extrabold ${gMeta.color}`}>{gMeta.name}</span>
+                            <span className="px-2 py-0.5 rounded bg-amber-950 border border-amber-400/50 text-amber-300 text-[10px] font-extrabold">
+                              階梯 {rankLabel}
+                            </span>
+                          </div>
+                          <div className="text-[11px] font-bold text-slate-200 mt-0.5">
+                            ギルド長：{gMeta.master.name}（{gMeta.master.title}）
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isGenerating}
+                          onClick={handleRefreshBoardWithAI}
+                          className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-amber-300 shrink-0"
+                        >
+                          {isGenerating ? '更新中...' : '掲示板更新'}
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-300 bg-slate-950 border border-slate-800/80 rounded-xl p-2 leading-relaxed">
+                        「{gMeta.master.greeting}」
+                      </p>
+                      <div className="flex items-center justify-between text-[10px] text-slate-400">
+                        <span>{gMeta.desc}</span>
+                        <span className="font-mono shrink-0 ml-2">
+                          貢献 {gState.contribution}/{gState.nextContrib}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      {guildMissions.map((m) => (
+                        <div
+                          key={m.id}
+                          className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2 text-xs"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <h3 className="font-extrabold text-sm text-slate-100 leading-snug">{m.title}</h3>
+                            <span className="px-2 py-0.5 rounded bg-slate-800 text-amber-300 font-mono text-[10px] font-bold shrink-0">
+                              危険Lv.{m.enemyLevel}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-300 leading-relaxed">{m.description}</p>
+                          <div className="bg-slate-950 border border-slate-800/90 rounded-xl p-2 space-y-1 text-[10px] text-slate-300">
+                            <div>
+                              <span className="text-slate-400">依頼人：</span>
+                              <span className="font-bold">{m.clientName}</span>
+                            </div>
+                            <div>
+                              <span className="text-slate-400">目的：</span>
+                              <span>{m.purpose}</span>
+                            </div>
+                            <div>
+                              <span className="text-slate-400">達成条件：</span>
+                              <span>{m.clearCondition}</span>
+                            </div>
+                            <div>
+                              <span className="text-slate-400">行程ルート：</span>
+                              <span>{(m.steps || []).map((s) => s.name.replace(/^第\d行程：/, '')).join(' → ')}</span>
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between pt-1">
+                            <div className="text-[11px]">
+                              <span className="text-slate-400">報酬：</span>
+                              <span className="font-mono font-extrabold text-amber-300">{formatYen(m.rewardYen)}</span>
+                              <span className="text-[10px] text-slate-400 ml-1.5">（全{m.steps?.length || 2}行程）</span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleStartMission(m)}
+                              className="px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-slate-950 font-extrabold text-xs shadow transition"
+                            >
+                              依頼を受託
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                );
+              })()}
+            </div>
+          )}
+
+          {/* ==================== 2. 街・取引タブ ==================== */}
+          {activeTab === 'town' && (
+            <div className="space-y-3">
+              {townSubTab === 'tavern' && (
+                <div className="space-y-3">
+                  {/* 酒場の店主・裏情報購入カード */}
+                  <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <h2 className="text-sm font-extrabold text-amber-200">冒険者酒場「赤獅子亭」</h2>
+                        <div className="text-[10px] text-slate-400 mt-0.5">
+                          店主バーンズから裏情報を買うと、手動で破棄するまで固定される特殊ミッションが追加されます。
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const infoCost = 8000;
+                          if (worldState.yen < infoCost) {
+                            enqueuePopups([
+                              {
+                                title: '資金不足',
+                                bullets: [`裏情報の購入には ${formatYen(infoCost)} が必要です`],
+                                dialogues: [],
+                              },
+                            ]);
+                            return;
+                          }
+                          const nextSave = safeClone(saveData);
+                          nextSave.worldState.yen -= infoCost;
+                          const lv = nextSave.status.level;
+                          const specId = `spec_${Date.now()}`;
+                          const guildKeys = ['subjugation', 'exploration', 'commerce', 'mediation'];
+                          const chosenGuild = guildKeys[Math.floor(Math.random() * guildKeys.length)];
+                          const rumorTemplates = [
+                            {
+                              title: '【裏情報】封鎖された旧王家地下宝物庫の隠し扉',
+                              clientName: '酒場店主バーンズ（情報提供）',
+                              purpose: '古地図の切れ端に記された隠し宝物庫へ潜入し、古王国の遺宝を持ち帰る',
+                              clearCondition: '全3行程を踏破し、宝物庫の「古代魔導守護兵」を撃破する',
+                              enemyName: '古代魔導守護兵',
+                              archetype: 'caster',
+                              desc: 'バーンズが酔っ払いの古参探索者から買い取った極秘ルート。危険だが高値で売れる秘宝が眠る。',
+                            },
+                            {
+                              title: '【裏情報】闇商人の密輸キャラバン強襲計画の阻止',
+                              clientName: '酒場店主バーンズ（情報提供）',
+                              purpose: '禁制品を運ぶ闇商人の隠れ家を突き止め、裏社会の頭目を制圧する',
+                              clearCondition: '全3行程を踏破し、「闇ギルドの護衛隊長」を撃破する',
+                              enemyName: '闇ギルドの護衛隊長',
+                              archetype: 'agile',
+                              desc: '街の治安を脅かす密輸ルートの核心情報。ギルドの正規掲示板には載らない極秘案件。',
+                            },
+                            {
+                              title: '【裏情報】深緑の峡谷に現れた変異古竜の巣穴調査',
+                              clientName: '酒場店主バーンズ（情報提供）',
+                              purpose: '峡谷の奥で目撃された変異亜竜の巣穴を調査し、希少な鱗と結晶を持ち帰る',
+                              clearCondition: '全3行程を踏破し、「峡谷の変異飛竜」を撃破する',
+                              enemyName: '峡谷の変異飛竜',
+                              archetype: 'brute',
+                              desc: '職人たちが喉から手が出るほど欲しがる希少素材の宝庫に関する耳寄り情報。',
+                            },
+                          ];
+                          const picked = rumorTemplates[Math.floor(Math.random() * rumorTemplates.length)];
+                          const newSpecial = {
+                            id: specId,
+                            guildId: chosenGuild,
+                            clientName: picked.clientName,
+                            purpose: picked.purpose,
+                            clearCondition: picked.clearCondition,
+                            battles: 3,
+                            nights: 0,
+                            enemyName: picked.enemyName,
+                            archetype: picked.archetype,
+                            enemyLevel: lv + 1,
+                            rewardYen: Math.round((13000 + lv * 3200) * 1.2),
+                            rewardExp: 65 + lv * 18,
+                            rewardContrib: 40,
+                            title: picked.title,
+                            description: picked.desc,
+                            steps: [
+                              {
+                                stepNumber: 1,
+                                name: '第1行程：裏ルートの潜入と痕跡追跡',
+                                desc: '酒場で得た合言葉と地図を頼りに、警戒網を潜り抜けて奥地へ進む。',
+                                checkStat: 'agi',
+                                relatedPerson: '裏路地の案内人',
+                                isFinalBossStep: false,
+                              },
+                              {
+                                stepNumber: 2,
+                                name: '第2行程：仕掛けられた防衛罠の解除',
+                                desc: '侵入者を阻む仕掛けと巡回兵の目を欺き、最深部への扉を開く。',
+                                checkStat: 'int',
+                                relatedPerson: '見張りの斥候',
+                                isFinalBossStep: false,
+                              },
+                              {
+                                stepNumber: 3,
+                                name: `第3行程：${picked.enemyName}との決戦`,
+                                desc: '特殊依頼の核心となる強敵を打ち倒し、秘宝と報酬を確保する。',
+                                checkStat: 'str',
+                                relatedPerson: picked.enemyName,
+                                isFinalBossStep: true,
+                              },
+                            ],
+                          };
+                          nextSave.specialMissions = [newSpecial, ...(nextSave.specialMissions || [])];
+                          setSaveData(nextSave);
+                          enqueuePopups([
+                            {
+                              title: '特殊ミッション追加！',
+                              bullets: [
+                                `情報料 ${formatYen(infoCost)} を支払い、極秘情報を入手`,
+                                `「${picked.title}」が冒険・依頼タブの「特命」欄に追加されました`,
+                              ],
+                              dialogues: [
+                                {
+                                  speaker: '酒場店主バーンズ',
+                                  text: `「ほらよ、${saveData.profile.name}。表のギルド掲示板には絶対に出回らないとっておきのネタだ。あんたが手動で破棄するまでずっと残しておくから、準備が整ったら挑んでみな！」`,
+                                },
+                              ],
+                            },
+                          ]);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-slate-950 font-extrabold text-[11px] shrink-0"
+                      >
+                        情報を買う (8,000円)
+                      </button>
+                    </div>
+                  </section>
+
+                  {/* 酒場に集う冒険者候補 */}
+                  <section className="space-y-2">
+                    <div className="flex items-center justify-between px-1">
+                      <span className="text-xs font-extrabold text-slate-200">
+                        酒場の顔ぶれ（仲間枠 {party.length}/3人）
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextSave = safeClone(saveData);
+                          nextSave.tavernCandidates = nextSave.tavernCandidates.map((c) =>
+                            c.isFavorite
+                              ? c
+                              : generateSingleTavernCandidate(nextSave.status.level, nextSave.profile.freeText.innateTraits)
+                          );
+                          setSaveData(nextSave);
+                          enqueuePopups([
+                            {
+                              title: '酒場の顔ぶれ更新',
+                              bullets: ['★お気に入り以外の席に新しい冒険者たちが訪れました'],
+                              dialogues: [],
+                            },
+                          ]);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-amber-300"
+                      >
+                        ★以外をまとめて入れ替え
+                      </button>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      {tavernCandidates.map((cand, idx) => {
+                        const roleMeta = ROLE_META[cand.combatRole] || ROLE_META.striker;
+                        const canAcceptPersonal = cand.affection >= 200;
+                        const canRecruit = cand.affection >= 200 && Boolean(cand.goalContributed) && party.length < 3;
+                        const canEscort = cand.affection >= 200 && Boolean(cand.goalContributed);
+                        const isCurrentlyEscorting = escortCompanion?.id === cand.id;
+                        return (
+                          <div
+                            key={cand.id}
+                            className={`bg-slate-900 border rounded-2xl p-3 space-y-2 text-xs ${
+                              cand.isFavorite ? 'border-amber-400/60' : 'border-slate-800'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-extrabold text-sm text-slate-100">{cand.name}</span>
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                      cand.gender === 'male'
+                                        ? 'bg-sky-950 text-sky-300 border border-sky-500/40'
+                                        : 'bg-rose-950 text-rose-300 border border-rose-500/40'
+                                    }`}
+                                  >
+                                    {cand.gender === 'male' ? '男' : '女'}・一人称「{cand.firstPerson}」
+                                  </span>
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-800 text-amber-200 text-[10px] font-bold">
+                                    {roleMeta.label} Lv.{cand.level}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleFavoriteCandidate(idx)}
+                                  title="お気に入り固定"
+                                  className={`p-1.5 rounded-lg border ${
+                                    cand.isFavorite
+                                      ? 'bg-amber-950/80 border-amber-400 text-amber-300'
+                                      : 'bg-slate-800 border-slate-700 text-slate-400'
+                                  }`}
+                                >
+                                  <StarIcon filled={cand.isFavorite} className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRefreshSingleTavernSlot(idx)}
+                                  title="この席の候補を入れ替え"
+                                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300"
+                                >
+                                  <RefreshIcon className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2 text-[10px]">
+                              <div className="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1">
+                                <span className="text-rose-300 font-bold">
+                                  好感度：{cand.affection}/1000 {cand.affection >= 200 ? '（特命解放）' : '（要200）'}
+                                </span>
+                              </div>
+                              <div className="bg-slate-950 border border-slate-800 rounded-lg px-2 py-1">
+                                <span className={`font-bold ${cand.goalContributed ? 'text-emerald-300' : 'text-amber-300'}`}>
+                                  {cand.goalContributed ? '目的貢献済（覚悟完了）' : '特命ミッション未達成'}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5 space-y-1 text-[11px] text-slate-300">
+                              <div>
+                                <span className="text-amber-300 font-bold">目的：</span>
+                                {cand.freeText.lifeGoal}
+                              </div>
+                              <div>
+                                <span className="text-sky-300 font-bold">方針：</span>
+                                {cand.freeText.growthStrategy}
+                              </div>
+                              <div>
+                                <span className="text-emerald-300 font-bold">特徴：</span>
+                                {cand.freeText.innateTraits}
+                              </div>
+                              <div>
+                                <span className="text-purple-300 font-bold">専門/コネ：</span>
+                                {cand.freeText.specialtyAndConnections}
+                              </div>
+                            </div>
+
+                            <div className="bg-slate-950/90 border border-slate-800 rounded-xl p-2 flex items-center justify-between gap-2 text-[10px]">
+                              <div className="min-w-0">
+                                <div className="font-bold text-amber-200 truncate">
+                                  固有特命（ギリギリ難度）
+                                </div>
+                                <div className="text-slate-400 truncate">
+                                  {cand.goalContributed
+                                    ? '達成済み（再挑戦も可能）'
+                                    : canAcceptPersonal
+                                    ? '人生の目的に貢献して勧誘・同行を解放'
+                                    : '好感度200以上で特命ミッションを受託可能'}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={!canAcceptPersonal}
+                                onClick={() => handleStartPersonalMission(cand)}
+                                className={`px-2.5 py-1.5 rounded-lg font-extrabold shrink-0 ${
+                                  canAcceptPersonal
+                                    ? 'bg-amber-600 hover:bg-amber-500 text-slate-950'
+                                    : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                                }`}
+                              >
+                                {canAcceptPersonal ? '特命を受注' : '要好感度200'}
+                              </button>
+                            </div>
+
+                            <div className="grid grid-cols-3 gap-1.5 pt-1 text-[11px]">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTalkTargetId(cand.id);
+                                  setActiveTab('talk');
+                                }}
+                                className="py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-sky-300 font-bold border border-slate-700"
+                              >
+                                会話する
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canEscort || isCurrentlyEscorting}
+                                onClick={() => handleRequestEscort(cand)}
+                                className={`py-1.5 rounded-xl font-extrabold ${
+                                  isCurrentlyEscorting
+                                    ? 'bg-indigo-900 text-indigo-200 border border-indigo-400'
+                                    : canEscort
+                                    ? 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                                    : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                                }`}
+                              >
+                                {isCurrentlyEscorting ? '同行中' : canEscort ? '1回同行' : '要特命達成'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!canRecruit}
+                                onClick={() => handleRecruitCandidate(idx)}
+                                className={`py-1.5 rounded-xl font-extrabold ${
+                                  canRecruit
+                                    ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                                    : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                                }`}
+                              >
+                                {party.length >= 3
+                                  ? '枠満員'
+                                  : canRecruit
+                                  ? 'パーティ勧誘'
+                                  : !canAcceptPersonal
+                                  ? '要好感度200'
+                                  : '要特命達成'}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                </div>
+              )}
+
+              {/* 武器屋・防具屋・装飾屋の3専門店 */}
+              {townSubTab !== 'tavern' && (() => {
+                const crafter = npcs.find((n) => n.specialtySlot === townSubTab) || npcs[0];
+                const slotMeta = EQUIPMENT_SLOT_META[townSubTab] || EQUIPMENT_SLOT_META.weapon;
+                const expPct = Math.min(100, Math.round(((crafter.craftExp || 0) / Math.max(1, crafter.nextCraftExp || 4500)) * 100));
+
+                const getLootTargetSlot = (lootDef) => {
+                  if (!lootDef) return 'accessory';
+                  if (lootDef.specialtySlot) return lootDef.specialtySlot;
+                  if (['ore', 'fang', 'weapon'].includes(lootDef.category)) return 'weapon';
+                  if (['pelt', 'scale', 'herb', 'armor'].includes(lootDef.category)) return 'armor';
+                  return 'accessory';
+                };
+
+                const eligibleLoots = (saveData.lootBag || []).filter((item) => {
+                  const def = LOOT_MASTER[item.lootId];
+                  return getLootTargetSlot(def) === townSubTab;
+                });
+                const eligibleEquips = (saveData.inventoryEquipments || []).filter((eq) => eq.slot === townSubTab);
+
+                const equippedTargets = [
+                  equipments[townSubTab]
+                    ? { ownerId: 'player', ownerName: profile.name, eq: equipments[townSubTab] }
+                    : null,
+                  ...party
+                    .filter((m) => m.equipments?.[townSubTab])
+                    .map((m) => ({ ownerId: m.id, ownerName: m.name, eq: m.equipments[townSubTab] })),
+                ].filter(Boolean);
+
+                const addCrafterExpAndNotify = (nextSave, targetCrafter, gainedExp, title, bullets, lineText) => {
+                  targetCrafter.craftExp = (targetCrafter.craftExp || 0) + gainedExp;
+                  targetCrafter.affection = clamp((targetCrafter.affection || 0) + 6, 0, 1000);
+                  targetCrafter.trust = clamp((targetCrafter.trust || 0) + 5, 0, 1000);
+                  const popups = [
+                    {
+                      title,
+                      bullets,
+                      dialogues: [{ speaker: targetCrafter.name, text: lineText }],
+                    },
+                  ];
+                  while (targetCrafter.craftExp >= targetCrafter.nextCraftExp) {
+                    targetCrafter.craftExp -= targetCrafter.nextCraftExp;
+                    targetCrafter.craftLevel += 1;
+                    targetCrafter.nextCraftExp = Math.round(targetCrafter.nextCraftExp * 1.45);
+                    popups.push({
+                      title: '職人ランクアップ！',
+                      bullets: [
+                        `${targetCrafter.name}の店主Lvが Lv.${targetCrafter.craftLevel} に上昇！`,
+                        `鍛錬強化の上限が +${targetCrafter.craftLevel * 2} に解放`,
+                        targetCrafter.craftLevel === 2
+                          ? '「匠の極上特注」の製作依頼が解放されました'
+                          : targetCrafter.craftLevel === 4
+                          ? '「秘伝・神話級特注」の製作依頼が解放されました'
+                          : '特注装備の基礎性能と強化上昇幅がさらに向上！',
+                      ],
+                      dialogues: [
+                        {
+                          speaker: targetCrafter.name,
+                          text: `「おおっ、今の仕事でまた一つ技術が掴めたぞ！ おかげで${targetCrafter.firstPerson}の腕も上がった、次はもっと凄い業物を打ってやるからな！」`,
+                        },
+                      ],
+                    });
+                  }
+                  setSaveData(nextSave);
+                  enqueuePopups(popups);
+                };
+
+                const orderTiers = [
+                  {
+                    id: 'standard',
+                    name: `標準特注${slotMeta.label}`,
+                    reqLv: 1,
+                    cost: 6000 + status.level * 1200,
+                    rarity: crafter.craftLevel >= 3 ? 'rare' : 'uncommon',
+                    desc: '現在の冒険者Lvと店主の腕前に合わせて鍛える実用的な特注品。',
+                  },
+                  {
+                    id: 'masterwork',
+                    name: `匠の極上特注${slotMeta.label}`,
+                    reqLv: 2,
+                    cost: 18000 + status.level * 2800,
+                    rarity: crafter.craftLevel >= 4 ? 'epic' : 'rare',
+                    desc: '店主Lv.2以上で解放。特殊パッシブ効果が必ず宿る上質な一品。',
+                  },
+                  {
+                    id: 'mythic',
+                    name: `秘伝・神話級特注${slotMeta.label}`,
+                    reqLv: 4,
+                    cost: 48000 + status.level * 5500,
+                    rarity: 'legendary',
+                    desc: '店主Lv.4以上で解放。複数の能力を大きく引き上げる最高峰の逸品。',
+                  },
+                ];
+
+                return (
+                  <div className="space-y-3">
+                    <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2 text-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-sm font-extrabold text-amber-200">{crafter.name}</span>
+                            <span className="px-2 py-0.5 rounded bg-amber-950 border border-amber-400/50 text-amber-300 text-[10px] font-extrabold">
+                              店主Lv.{crafter.craftLevel}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-400 mt-0.5">{crafter.roleLabel}</div>
+                          <div className="text-[10px] text-purple-300 mt-0.5">
+                            {crafter.freeText?.specialtyAndConnections}
+                          </div>
+                        </div>
+                        <div className="text-right text-[10px] text-slate-300 shrink-0">
+                          <div>好感度 {crafter.affection}/1000</div>
+                          <div>信頼度 {crafter.trust}/1000</div>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-[10px] text-slate-400">
+                          <span>職人経験値（売却・特注購入で上昇）</span>
+                          <span className="font-mono">
+                            {crafter.craftExp} / {crafter.nextCraftExp}
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                          <div className="h-full bg-amber-400 transition-all" style={{ width: `${expPct}%` }} />
+                        </div>
+                      </div>
+
+                      <div className="bg-slate-950 border border-slate-800 rounded-xl p-2 flex items-center justify-between gap-2 text-[10px]">
+                        <div className="min-w-0">
+                          <div className="font-bold text-amber-200">
+                            {crafter.goalContributed ? '人生の目的貢献済（同行依頼可）' : '店主の特命ミッション（好感度200で解放）'}
+                          </div>
+                          <div className="text-slate-400 truncate">目的：{crafter.freeText?.lifeGoal}</div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={(crafter.affection || 0) < 200}
+                            onClick={() => handleStartPersonalMission(crafter)}
+                            className={`px-2 py-1 rounded-lg font-extrabold ${
+                              (crafter.affection || 0) >= 200
+                                ? 'bg-amber-600 hover:bg-amber-500 text-slate-950'
+                                : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                            }`}
+                          >
+                            特命受注
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!crafter.goalContributed || escortCompanion?.id === crafter.id}
+                            onClick={() => handleRequestEscort(crafter)}
+                            className={`px-2 py-1 rounded-lg font-extrabold ${
+                              escortCompanion?.id === crafter.id
+                                ? 'bg-indigo-900 text-indigo-200'
+                                : crafter.goalContributed
+                                ? 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                                : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                            }`}
+                          >
+                            {escortCompanion?.id === crafter.id ? '同行中' : '1回同行'}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-1.5 pt-1">
+                        {[
+                          { id: 'buy', label: '購入（特注製作）' },
+                          { id: 'sell', label: `売却 (${eligibleLoots.length + eligibleEquips.length})` },
+                          { id: 'enhance', label: `強化 (${equippedTargets.length})` },
+                        ].map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => setShopMode(m.id)}
+                            className={`py-1.5 rounded-xl text-[11px] font-extrabold border transition ${
+                              shopMode === m.id
+                                ? 'bg-amber-500 text-slate-950 border-amber-400'
+                                : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700'
+                            }`}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+
+                    {shopMode === 'buy' && (
+                      <section className="space-y-2">
+                        {orderTiers.map((tier) => {
+                          const unlocked = crafter.craftLevel >= tier.reqLv;
+                          const rMeta = EQUIPMENT_RARITY_META[tier.rarity] || EQUIPMENT_RARITY_META.uncommon;
+                          return (
+                            <div
+                              key={tier.id}
+                              className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2 text-xs"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-extrabold text-slate-100">{tier.name}</span>
+                                  <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${rMeta.badge}`}>
+                                    {rMeta.label}
+                                  </span>
+                                </div>
+                                <span className="font-mono font-extrabold text-amber-300">{formatYen(tier.cost)}</span>
+                              </div>
+                              <p className="text-[11px] text-slate-300">{tier.desc}</p>
+                              <div className="flex justify-end">
+                                <button
+                                  type="button"
+                                  disabled={!unlocked}
+                                  onClick={() => {
+                                    if (worldState.yen < tier.cost) {
+                                      enqueuePopups([
+                                        {
+                                          title: '資金不足',
+                                          bullets: [`特注費用 ${formatYen(tier.cost)} が不足しています`],
+                                          dialogues: [],
+                                        },
+                                      ]);
+                                      return;
+                                    }
+                                    const nextSave = safeClone(saveData);
+                                    const targetCrafter = nextSave.npcs.find((n) => n.id === crafter.id);
+                                    nextSave.worldState.yen -= tier.cost;
+
+                                    const lv = nextSave.status.level;
+                                    const powerBase = Math.round((4 + lv * 2.1 + targetCrafter.craftLevel * 2) * rMeta.mult);
+                                    const stats = { str: 0, vit: 0, agi: 0, int: 0, mnd: 0, luk: 0 };
+                                    if (townSubTab === 'weapon') {
+                                      stats.str = Math.ceil(powerBase * 0.6);
+                                      stats.agi = Math.floor(powerBase * 0.4);
+                                      if (tier.id === 'mythic') stats.int = Math.ceil(powerBase * 0.35);
+                                    } else if (townSubTab === 'armor') {
+                                      stats.vit = Math.ceil(powerBase * 0.6);
+                                      stats.mnd = Math.floor(powerBase * 0.4);
+                                      if (tier.id === 'mythic') stats.agi = Math.ceil(powerBase * 0.35);
+                                    } else {
+                                      stats.luk = Math.ceil(powerBase * 0.5);
+                                      stats.int = Math.floor(powerBase * 0.3);
+                                      stats.mnd = Math.floor(powerBase * 0.3);
+                                    }
+
+                                    const prefixes = ['蒼鋼の', '星詠みの', '竜鱗の', '王都銘・', '月光の'];
+                                    const bases =
+                                      townSubTab === 'weapon'
+                                        ? ['長剣', '戦槍', '魔導杖', '短剣']
+                                        : townSubTab === 'armor'
+                                        ? ['胸当て', '旅装束', '重甲冑', '魔導外套']
+                                        : ['護符', '指輪', '腕輪', '聖印'];
+
+                                    const craftedEq = {
+                                      uid: `eq_craft_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                                      name: `${pickRandom(prefixes)}${pickRandom(bases)}`,
+                                      slot: townSubTab,
+                                      rarity: tier.rarity,
+                                      enhanceLevel: 0,
+                                      enhanceBonusRatio: 0,
+                                      stats,
+                                      passive: tier.id !== 'standard' ? { type: 'craft_grace', label: '匠の特製加護' } : null,
+                                      baseValue: Math.round(tier.cost * 0.45),
+                                    };
+                                    nextSave.inventoryEquipments.push(craftedEq);
+                                    const expGain = Math.round(tier.cost * 0.25);
+
+                                    addCrafterExpAndNotify(
+                                      nextSave,
+                                      targetCrafter,
+                                      expGain,
+                                      '特注装備が完成！',
+                                      [
+                                        `${targetCrafter.name}に ${formatYen(tier.cost)} で製作を依頼`,
+                                        `【${craftedEq.name}】（${rMeta.label}）を入手`,
+                                        `店主経験値 +${expGain}`,
+                                      ],
+                                      `「待たせたな、${saveData.profile.name}！ ${targetCrafter.firstPerson}の今の腕で打てる最高の仕上がりだ、大事に使ってくれよ！」`
+                                    );
+                                  }}
+                                  className={`px-3.5 py-1.5 rounded-xl font-extrabold text-xs ${
+                                    unlocked
+                                      ? 'bg-amber-600 hover:bg-amber-500 text-slate-950'
+                                      : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                                  }`}
+                                >
+                                  {unlocked ? '製作を依頼する' : `店主Lv.${tier.reqLv}で解放`}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </section>
+                    )}
+
+                    {shopMode === 'sell' && (
+                      <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2.5 text-xs">
+                        <div className="text-[11px] text-slate-400">
+                          ※{crafter.name}は「{slotMeta.label}系素材・{slotMeta.label}装備」のみ専門買取します。
+                        </div>
+
+                        {eligibleLoots.length === 0 && eligibleEquips.length === 0 ? (
+                          <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 text-center text-[11px] text-slate-500">
+                            この店舗で買い取れる戦利品や未装備品はありません。
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            {eligibleLoots.map((item) => {
+                              const def = LOOT_MASTER[item.lootId] || { name: '戦利品', baseValue: 1500 };
+                              const sellPrice = Math.round(def.baseValue * (1 + (crafter.craftLevel - 1) * 0.08));
+                              return (
+                                <div
+                                  key={item.uid}
+                                  className="bg-slate-950 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between gap-2"
+                                >
+                                  <div>
+                                    <div className="font-bold text-slate-200">{def.name}</div>
+                                    <div className="text-[10px] text-amber-300 font-mono">買取額：{formatYen(sellPrice)}</div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const nextSave = safeClone(saveData);
+                                      const targetCrafter = nextSave.npcs.find((n) => n.id === crafter.id);
+                                      nextSave.lootBag = nextSave.lootBag.filter((x) => x.uid !== item.uid);
+                                      nextSave.worldState.yen += sellPrice;
+                                      const expGain = Math.round(sellPrice * 0.45);
+                                      addCrafterExpAndNotify(
+                                        nextSave,
+                                        targetCrafter,
+                                        expGain,
+                                        '戦利品を売却！',
+                                        [
+                                          `「${def.name}」を ${formatYen(sellPrice)} で売却`,
+                                          `${targetCrafter.name}の店主経験値 +${expGain}`,
+                                        ],
+                                        `「おっ、いい『${def.name}』を持ち込んでくれたな！ こういう素材が一番腕が鳴るんだよ、高く買い取らせてもらうぜ！」`
+                                      );
+                                    }}
+                                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[11px]"
+                                  >
+                                    売却する
+                                  </button>
+                                </div>
+                              );
+                            })}
+
+                            {eligibleEquips.map((eq) => {
+                              const sellPrice = Math.round((eq.baseValue || 1500) * (1 + (eq.enhanceLevel || 0) * 0.25));
+                              return (
+                                <div
+                                  key={eq.uid}
+                                  className="bg-slate-950 border border-slate-800 rounded-xl p-2.5 flex items-center justify-between gap-2"
+                                >
+                                  <div>
+                                    <div className="font-bold text-slate-200">
+                                      {eq.name} {(eq.enhanceLevel || 0) > 0 ? `+${eq.enhanceLevel}` : ''}
+                                    </div>
+                                    <div className="text-[10px] text-amber-300 font-mono">買取額：{formatYen(sellPrice)}</div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const nextSave = safeClone(saveData);
+                                      const targetCrafter = nextSave.npcs.find((n) => n.id === crafter.id);
+                                      nextSave.inventoryEquipments = nextSave.inventoryEquipments.filter((x) => x.uid !== eq.uid);
+                                      nextSave.worldState.yen += sellPrice;
+                                      const expGain = Math.round(sellPrice * 0.45);
+                                      addCrafterExpAndNotify(
+                                        nextSave,
+                                        targetCrafter,
+                                        expGain,
+                                        '装備品を売却！',
+                                        [
+                                          `「${eq.name}」を ${formatYen(sellPrice)} で売却`,
+                                          `${targetCrafter.name}の店主経験値 +${expGain}`,
+                                        ],
+                                        `「なるほど、なかなかの業物だな。素材として研究させてもらうよ、毎度あり！」`
+                                      );
+                                    }}
+                                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[11px]"
+                                  >
+                                    売却する
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </section>
+                    )}
+
+                    {shopMode === 'enhance' && (
+                      <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2.5 text-xs">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-slate-400">現在の強化上限：+{crafter.craftLevel * 2}</span>
+                          <span className="text-amber-300 font-bold">
+                            1回上昇率：+{12 + crafter.craftLevel * 3}%
+                          </span>
+                        </div>
+
+                        {equippedTargets.length === 0 ? (
+                          <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 text-center text-[11px] text-slate-500">
+                            主人公およびパーティメンバーが装備中の{slotMeta.label}がありません。
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            {equippedTargets.map(({ ownerId, ownerName, eq }) => {
+                              const curEnh = eq.enhanceLevel || 0;
+                              const maxEnh = crafter.craftLevel * 2;
+                              const enhCost = 2200 + curEnh * 1800;
+                              const canEnh = curEnh < maxEnh;
+                              return (
+                                <div
+                                  key={`${ownerId}_${eq.uid}`}
+                                  className="bg-slate-950 border border-slate-800 rounded-xl p-2.5 space-y-1.5"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div>
+                                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 font-bold mr-1.5">
+                                        {ownerName}装備中
+                                      </span>
+                                      <span className="font-extrabold text-slate-100">
+                                        {eq.name} {curEnh > 0 ? `+${curEnh}` : ''}
+                                      </span>
+                                    </div>
+                                    <span className="font-mono text-amber-300 text-[11px]">{formatYen(enhCost)}</span>
+                                  </div>
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-[10px] text-slate-400">
+                                      強化補正：+{Math.round((eq.enhanceBonusRatio || curEnh * 0.12) * 100)}%
+                                    </span>
+                                    <button
+                                      type="button"
+                                      disabled={!canEnh}
+                                      onClick={() => {
+                                        if (worldState.yen < enhCost) {
+                                          enqueuePopups([
+                                            {
+                                              title: '資金不足',
+                                              bullets: [`鍛錬費用 ${formatYen(enhCost)} が不足しています`],
+                                              dialogues: [],
+                                            },
+                                          ]);
+                                          return;
+                                        }
+                                        const nextSave = safeClone(saveData);
+                                        const targetCrafter = nextSave.npcs.find((n) => n.id === crafter.id);
+                                        const targetEq =
+                                          ownerId === 'player'
+                                            ? nextSave.equipments[townSubTab]
+                                            : nextSave.party.find((m) => m.id === ownerId)?.equipments?.[townSubTab];
+                                        if (!targetEq) return;
+
+                                        nextSave.worldState.yen -= enhCost;
+                                        const isGreat = Math.random() < Math.min(0.45, 0.08 + targetCrafter.craftLevel * 0.04);
+                                        const stepGain = (0.12 + targetCrafter.craftLevel * 0.03) * (isGreat ? 1.5 : 1.0);
+                                        targetEq.enhanceLevel = (targetEq.enhanceLevel || 0) + 1;
+                                        targetEq.enhanceBonusRatio = Number(
+                                          ((targetEq.enhanceBonusRatio || 0) + stepGain).toFixed(2)
+                                        );
+                                        const expGain = Math.round(enhCost * 0.35);
+
+                                        addCrafterExpAndNotify(
+                                          nextSave,
+                                          targetCrafter,
+                                          expGain,
+                                          isGreat ? '鍛錬大成功！' : '鍛錬強化完了！',
+                                          [
+                                            `${ownerName}の「${targetEq.name}」を +${targetEq.enhanceLevel} に鍛錬`,
+                                            `装備性能補正が +${Math.round(targetEq.enhanceBonusRatio * 100)}% に上昇`,
+                                            `${targetCrafter.name}の店主経験値 +${expGain}`,
+                                          ],
+                                          isGreat
+                                            ? `「会心の出来栄えだ！ ${ownerName}の癖に合わせて完璧に調整しておいたぞ！」`
+                                            : `「よし、しっかり鍛え直したぞ。これで次の戦場でも存分に働いてくれるはずだ！」`
+                                        );
+                                      }}
+                                      className={`px-3 py-1 rounded-lg font-extrabold text-[11px] ${
+                                        canEnh
+                                          ? 'bg-amber-600 hover:bg-amber-500 text-slate-950'
+                                          : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                                      }`}
+                                    >
+                                      {canEnh ? '鍛錬強化する' : '店主Lv上限到達'}
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </section>
+                    )}
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+
+          {/* ==================== 3. 会話タブ ==================== */}
+          {activeTab === 'talk' && (() => {
+            const allTalkables = [
+              ...party.map((m) => ({ ...m, groupLabel: '仲間' })),
+              ...tavernCandidates.map((c) => ({ ...c, groupLabel: '酒場' })),
+              ...npcs.map((n) => ({ ...n, groupLabel: '店主' })),
+            ];
+            const currentTarget = allTalkables.find((x) => x.id === talkTargetId) || allTalkables[0];
+            const history = saveData.talkHistories?.[currentTarget?.id] || [];
+
+            return (
+              <div className="space-y-3">
+                <div className="flex gap-1.5 overflow-x-auto pb-1">
+                  {allTalkables.map((person) => (
+                    <button
+                      key={person.id}
+                      type="button"
+                      onClick={() => setTalkTargetId(person.id)}
+                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border shrink-0 transition ${
+                        currentTarget?.id === person.id
+                          ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      [{person.groupLabel}] {person.name}
+                    </button>
+                  ))}
+                </div>
+
+                {currentTarget && (
+                  <>
+                    <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2.5">
+                      <div className="h-64 overflow-y-auto space-y-2.5 pr-1">
+                        {history.length === 0 ? (
+                          <div className="h-full flex flex-col items-center justify-center text-center text-[11px] text-slate-500 px-4">
+                            <p>{currentTarget.name}との会話履歴はまだありません。</p>
+                            <p className="mt-1">下の入力欄から自由に話しかけてみましょう！</p>
+                          </div>
+                        ) : (
+                          history.map((turn) => (
+                            <div key={turn.id} className="space-y-1.5 text-xs">
+                              <div className="flex justify-end">
+                                <div className="max-w-[82%] bg-amber-600/25 border border-amber-500/40 rounded-2xl rounded-br-sm px-3 py-2 text-amber-100">
+                                  <div className="text-[9px] text-amber-300/80 font-bold mb-0.5">{profile.name}</div>
+                                  <p className="leading-relaxed">{turn.playerText}</p>
+                                </div>
+                              </div>
+                              <div className="flex justify-start">
+                                <div className="max-w-[85%] bg-slate-950 border border-slate-800 rounded-2xl rounded-bl-sm px-3 py-2 text-slate-200">
+                                  <div className="flex items-center justify-between gap-2 text-[9px] mb-0.5">
+                                    <span className="font-bold text-sky-300">{currentTarget.name}</span>
+                                    <span
+                                      className={`font-mono font-bold ${
+                                        turn.delta >= 0 ? 'text-rose-300' : 'text-slate-400'
+                                      }`}
+                                    >
+                                      好感度 {turn.delta >= 0 ? `+${turn.delta}` : turn.delta}
+                                    </span>
+                                  </div>
+                                  <p className="leading-relaxed">{turn.npcReply}</p>
+                                </div>
+                              </div>
+                            </div>
+                          ))
+                        )}
+                        <div ref={chatEndRef} />
+                      </div>
+
+                      <form onSubmit={handleSendTalkMessage} className="flex gap-1.5 pt-1 border-t border-slate-800">
+                        <input
+                          type="text"
+                          value={talkInput}
+                          onChange={(e) => setTalkInput(e.target.value)}
+                          placeholder={`${currentTarget.name}に話しかける...`}
+                          disabled={isGenerating}
+                          className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 focus:border-amber-400 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={isGenerating || !talkInput.trim()}
+                          className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 font-extrabold text-xs shrink-0"
+                        >
+                          送信
+                        </button>
+                      </form>
+                    </section>
+
+                    <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2.5 text-xs">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <span className="font-extrabold text-sm text-slate-100">{currentTarget.name}</span>
+                          <span className="text-[10px] text-slate-400 ml-2">
+                            一人称「{currentTarget.firstPerson}」
+                          </span>
+                        </div>
+                        <div className="flex gap-2 text-[10px] font-bold">
+                          <span className="text-rose-300">好感度 {currentTarget.affection}/1000</span>
+                          <span className="text-sky-300">信頼度 {currentTarget.trust}/1000</span>
+                        </div>
+                      </div>
+
+                      <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5 space-y-1 text-[11px] text-slate-300">
+                        <div>
+                          <span className="text-amber-300 font-bold">目的：</span>
+                          {currentTarget.freeText?.lifeGoal}
+                        </div>
+                        <div>
+                          <span className="text-emerald-300 font-bold">特徴：</span>
+                          {currentTarget.freeText?.innateTraits}
+                        </div>
+                        <div>
+                          <span className="text-purple-300 font-bold">専門/コネ：</span>
+                          {currentTarget.freeText?.specialtyAndConnections}
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-bold text-amber-200">贈り物を渡して親睦を深める</div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {GIFT_CATALOG.map((gift) => (
+                            <button
+                              key={gift.id}
+                              type="button"
+                              onClick={() => {
+                                if (worldState.yen < gift.cost) {
+                                  enqueuePopups([
+                                    {
+                                      title: '資金不足',
+                                      bullets: [`「${gift.name}」の購入には ${formatYen(gift.cost)} が必要です`],
+                                      dialogues: [],
+                                    },
+                                  ]);
+                                  return;
+                                }
+                                const nextSave = safeClone(saveData);
+                                nextSave.worldState.yen -= gift.cost;
+                                const updateAff = (arr) => {
+                                  const found = arr.find((x) => x.id === currentTarget.id);
+                                  if (found) {
+                                    found.affection = clamp((found.affection || 0) + gift.baseAffection, 0, 1000);
+                                    found.trust = clamp((found.trust || 0) + Math.round(gift.baseAffection * 0.5), 0, 1000);
+                                  }
+                                };
+                                updateAff(nextSave.party);
+                                updateAff(nextSave.tavernCandidates);
+                                updateAff(nextSave.npcs);
+                                setSaveData(nextSave);
+                                enqueuePopups([
+                                  {
+                                    title: '贈り物を渡した！',
+                                    bullets: [
+                                      `${currentTarget.name}に「${gift.name}」を贈った`,
+                                      `好感度 +${gift.baseAffection} / 信頼度 +${Math.round(gift.baseAffection * 0.5)}`,
+                                    ],
+                                    dialogues: [
+                                      {
+                                        speaker: currentTarget.name,
+                                        text: `「えっ、これを${currentTarget.firstPerson}に？ ありがとう、${profile.name}！ 大切に受け取っておくよ！」`,
+                                      },
+                                    ],
+                                  },
+                                ]);
+                              }}
+                              className="bg-slate-950 hover:bg-slate-800 border border-slate-800 rounded-xl p-2 text-left transition"
+                            >
+                              <div className="font-bold text-slate-200 text-[10px] truncate">{gift.name}</div>
+                              <div className="flex justify-between text-[9px] mt-0.5">
+                                <span className="text-amber-300 font-mono">{formatYen(gift.cost)}</span>
+                                <span className="text-rose-300">好感度+{gift.baseAffection}</span>
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </section>
+                  </>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* ==================== 4. 編成・人物タブ ==================== */}
+          {activeTab === 'party' && (() => {
+            const rosterList = [
+              { id: 'player', name: profile.name, isPlayer: true },
+              ...party.map((m) => ({ id: m.id, name: m.name, isPlayer: false })),
+            ];
+            const activeUnit =
+              selectedRosterId === 'player'
+                ? null
+                : party.find((m) => m.id === selectedRosterId) || null;
+            const isPlayerSelected = !activeUnit;
+
+            const displayName = isPlayerSelected ? profile.name : activeUnit.name;
+            const displayLevel = isPlayerSelected ? status.level : activeUnit.level;
+            const displayAttr = isPlayerSelected ? effAttr : getMemberEffectiveAttributes(activeUnit);
+            const displayRes = isPlayerSelected ? status.resources : activeUnit.resources;
+            const displayFreeText = isPlayerSelected ? profile.freeText : activeUnit.freeText;
+
+            return (
+              <div className="space-y-3">
+                <div className="grid grid-cols-4 gap-1">
+                  {rosterList.map((r) => (
+                    <button
+                      key={`rs_${r.id}`}
+                      type="button"
+                      onClick={() => setSelectedRosterId(r.id)}
+                      className={`py-1.5 px-1 rounded-xl text-[10px] font-extrabold border truncate ${
+                        (isPlayerSelected && r.isPlayer) || activeUnit?.id === r.id
+                          ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                          : 'bg-slate-900 border-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {r.name}
+                    </button>
+                  ))}
+                </div>
+
+                {/* サブタブ①：ステータス＆人物設定 */}
+                {partySubTab === 'status' && (
+                  <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-3 text-xs">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <span className="text-sm font-extrabold text-slate-100">{displayName}</span>
+                        <span className="ml-2 px-2 py-0.5 rounded bg-slate-800 text-amber-300 font-mono text-[10px] font-bold">
+                          Lv.{displayLevel}
+                        </span>
+                      </div>
+                      {isPlayerSelected ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!isEditingProfile) {
+                              setEditGoal(profile.freeText.lifeGoal);
+                              setEditStrategy(profile.freeText.growthStrategy);
+                              setEditTraits(profile.freeText.innateTraits);
+                              setEditSpecialty(profile.freeText.specialtyAndConnections || '');
+                            }
+                            setIsEditingProfile(!isEditingProfile);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-amber-300"
+                        >
+                          {isEditingProfile ? 'キャンセル' : '方針・専門を編集'}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextSave = safeClone(saveData);
+                            nextSave.party = nextSave.party.filter((m) => m.id !== activeUnit.id);
+                            setSelectedRosterId('player');
+                            setSaveData(nextSave);
+                            enqueuePopups([
+                              {
+                                title: 'パーティ離脱',
+                                bullets: [`${activeUnit.name}と一度パーティを解散しました`],
+                                dialogues: [
+                                  {
+                                    speaker: activeUnit.name,
+                                    text: `「わかったよ、${profile.name}。また力が必要になったらいつでも声をかけてくれ！」`,
+                                  },
+                                ],
+                              },
+                            ]);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-rose-950/70 hover:bg-rose-900 border border-rose-500/40 text-[10px] font-bold text-rose-200"
+                        >
+                          パーティから外す
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+                      <div className="bg-slate-950 border border-slate-800 rounded-xl p-2">
+                        <div className="text-emerald-300 font-bold">生命力 HP</div>
+                        <div className="font-mono font-extrabold text-xs mt-0.5">
+                          {displayRes.hp.current} / {displayRes.hp.max}
+                        </div>
+                      </div>
+                      <div className="bg-slate-950 border border-slate-800 rounded-xl p-2">
+                        <div className="text-amber-300 font-bold">体力 SP</div>
+                        <div className="font-mono font-extrabold text-xs mt-0.5">
+                          {displayRes.sp.current} / {displayRes.sp.max}
+                        </div>
+                      </div>
+                      <div className="bg-slate-950 border border-slate-800 rounded-xl p-2">
+                        <div className="text-sky-300 font-bold">魔力 MP</div>
+                        <div className="font-mono font-extrabold text-xs mt-0.5">
+                          {displayRes.mp.current} / {displayRes.mp.max}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5 text-[11px]">
+                      {Object.values(STAT_META).map((st) => (
+                        <div
+                          key={st.key}
+                          className="bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 flex items-center justify-between"
+                        >
+                          <span className="text-slate-400 font-bold">{st.label}</span>
+                          <span className="font-mono font-extrabold text-slate-100">{displayAttr[st.key]}</span>
+                        </div>
+                      ))}
+                    </div>
+
+                    {isPlayerSelected && isEditingProfile ? (
+                      <div className="bg-slate-950 border border-amber-400/50 rounded-xl p-3 space-y-2">
+                        <div>
+                          <label className="block text-[10px] font-bold text-amber-200 mb-1">人生の目的</label>
+                          <textarea
+                            rows={2}
+                            value={editGoal}
+                            onChange={(e) => setEditGoal(e.target.value)}
+                            className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs text-slate-100"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-sky-200 mb-1">成長方針</label>
+                          <textarea
+                            rows={2}
+                            value={editStrategy}
+                            onChange={(e) => setEditStrategy(e.target.value)}
+                            className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs text-slate-100"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-emerald-200 mb-1">心身の特徴</label>
+                          <textarea
+                            rows={2}
+                            value={editTraits}
+                            onChange={(e) => setEditTraits(e.target.value)}
+                            className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs text-slate-100"
+                          />
+                        </div>
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label className="block text-[10px] font-bold text-purple-200">専門・コネ</label>
+                            <button
+                              type="button"
+                              onClick={() => setEditSpecialty(pickRandomSpecialtyConnection())}
+                              className="text-[10px] text-amber-300 underline"
+                            >
+                              ランダム提案
+                            </button>
+                          </div>
+                          <textarea
+                            rows={2}
+                            value={editSpecialty}
+                            onChange={(e) => setEditSpecialty(e.target.value)}
+                            className="w-full bg-slate-900 border border-slate-700 rounded-lg p-2 text-xs text-slate-100"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextSave = safeClone(saveData);
+                            nextSave.profile.freeText = {
+                              lifeGoal: editGoal.trim() || nextSave.profile.freeText.lifeGoal,
+                              growthStrategy: editStrategy.trim() || nextSave.profile.freeText.growthStrategy,
+                              innateTraits: editTraits.trim() || nextSave.profile.freeText.innateTraits,
+                              specialtyAndConnections:
+                                editSpecialty.trim() || nextSave.profile.freeText.specialtyAndConnections,
+                            };
+                            const reAnalysis = analyzeFreeTextTraits(
+                              nextSave.profile.freeText.lifeGoal,
+                              nextSave.profile.freeText.growthStrategy,
+                              `${nextSave.profile.freeText.innateTraits} ${nextSave.profile.freeText.specialtyAndConnections}`
+                            );
+                            nextSave.profile.traitBiases.weights = reAnalysis.weights;
+                            setSaveData(nextSave);
+                            setIsEditingProfile(false);
+                          }}
+                          className="w-full py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-slate-950 font-extrabold text-xs"
+                        >
+                          変更を保存する
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="bg-slate-950 border border-slate-800 rounded-xl p-2.5 space-y-1.5 text-[11px] text-slate-300">
+                        <div>
+                          <span className="text-amber-300 font-bold">人生の目的：</span>
+                          {displayFreeText?.lifeGoal}
+                        </div>
+                        <div>
+                          <span className="text-sky-300 font-bold">成長方針：</span>
+                          {displayFreeText?.growthStrategy}
+                        </div>
+                        <div>
+                          <span className="text-emerald-300 font-bold">心身の特徴：</span>
+                          {displayFreeText?.innateTraits}
+                        </div>
+                        <div>
+                          <span className="text-purple-300 font-bold">専門/コネ：</span>
+                          {displayFreeText?.specialtyAndConnections}
+                        </div>
+                      </div>
+                    )}
+                  </section>
+                )}
+
+                {/* サブタブ②：隊列・戦略 */}
+                {partySubTab === 'formation' && (
+                  <div className="space-y-3 text-xs">
+                    <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2">
+                      <h3 className="font-extrabold text-amber-200">{displayName}の隊列ポジション</h3>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {Object.values(FORMATION_META).map((fm) => {
+                          const currentForm = isPlayerSelected ? profile.formation : activeUnit.formation;
+                          return (
+                            <button
+                              key={fm.id}
+                              type="button"
+                              onClick={() => {
+                                const nextSave = safeClone(saveData);
+                                if (isPlayerSelected) {
+                                  nextSave.profile.formation = fm.id;
+                                } else {
+                                  const m = nextSave.party.find((x) => x.id === activeUnit.id);
+                                  if (m) m.formation = fm.id;
+                                }
+                                setSaveData(nextSave);
+                              }}
+                              className={`py-2 rounded-xl font-extrabold border ${
+                                currentForm === fm.id
+                                  ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                                  : 'bg-slate-950 border-slate-800 text-slate-400'
+                              }`}
+                            >
+                              {fm.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <p className="text-[10px] text-slate-400">
+                        {FORMATION_META[isPlayerSelected ? profile.formation : activeUnit.formation]?.desc}
+                      </p>
+                    </section>
+
+                    <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2">
+                      <h3 className="font-extrabold text-purple-200">{displayName}の個別AIスタンス</h3>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {Object.values(UNIT_STANCE_META).map((st) => {
+                          const curStance = isPlayerSelected ? profile.stance || 'balanced' : activeUnit.stance || 'balanced';
+                          return (
+                            <button
+                              key={st.id}
+                              type="button"
+                              onClick={() => {
+                                const nextSave = safeClone(saveData);
+                                if (isPlayerSelected) {
+                                  nextSave.profile.stance = st.id;
+                                } else {
+                                  const m = nextSave.party.find((x) => x.id === activeUnit.id);
+                                  if (m) m.stance = st.id;
+                                }
+                                setSaveData(nextSave);
+                              }}
+                              className={`p-2 rounded-xl border text-left ${
+                                curStance === st.id
+                                  ? 'bg-purple-950 border-purple-400 text-purple-200'
+                                  : 'bg-slate-950 border-slate-800 text-slate-400'
+                              }`}
+                            >
+                              <div className="font-extrabold text-[11px]">{st.label}</div>
+                              <div className="text-[9px] mt-0.5 opacity-85">{st.desc}</div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </section>
+
+                    <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2">
+                      <h3 className="font-extrabold text-sky-200">パーティ全体の戦闘作戦</h3>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {Object.values(TACTICS_PRIORITY_META).map((tp) => (
+                          <button
+                            key={tp.id}
+                            type="button"
+                            onClick={() => {
+                              const nextSave = safeClone(saveData);
+                              nextSave.tactics.priority = tp.id;
+                              setSaveData(nextSave);
+                            }}
+                            className={`p-2 rounded-xl border text-left ${
+                              saveData.tactics?.priority === tp.id
+                                ? 'bg-sky-950 border-sky-400 text-sky-200'
+                                : 'bg-slate-950 border-slate-800 text-slate-400'
+                            }`}
+                          >
+                            <div className="font-extrabold text-[11px]">{tp.label}</div>
+                            <div className="text-[9px] mt-0.5 opacity-85">{tp.desc}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                  </div>
+                )}
+
+                {/* サブタブ③：装備 */}
+                {partySubTab === 'equip' && (
+                  <div className="space-y-3 text-xs">
+                    <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2">
+                      <h3 className="font-extrabold text-amber-200">{displayName}の装備中武具</h3>
+                      {['weapon', 'armor', 'accessory'].map((slot) => {
+                        const eq = isPlayerSelected ? equipments[slot] : activeUnit.equipments?.[slot];
+                        const slotLabel = EQUIPMENT_SLOT_META[slot].label;
+                        return (
+                          <div
+                            key={slot}
+                            className="bg-slate-950 border border-slate-800 rounded-xl p-2.5 flex items-start justify-between gap-2"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[10px] text-slate-400 font-bold">{slotLabel}</div>
+                              <div className="font-extrabold text-slate-100 mt-0.5">
+                                {eq ? `${eq.name} ${(eq.enhanceLevel || 0) > 0 ? `+${eq.enhanceLevel}` : ''}` : '未装備'}
+                              </div>
+                              {eq && renderEquipmentSpecs(eq)}
+                            </div>
+                            {eq && isPlayerSelected && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextSave = safeClone(saveData);
+                                  nextSave.inventoryEquipments.push(nextSave.equipments[slot]);
+                                  nextSave.equipments[slot] = null;
+                                  setSaveData(nextSave);
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] font-bold text-slate-300 shrink-0"
+                              >
+                                外す
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </section>
+
+                    <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2">
+                      <h3 className="font-extrabold text-slate-200">
+                        所持装備バッグ（{saveData.inventoryEquipments?.length || 0}点）
+                      </h3>
+                      {(saveData.inventoryEquipments || []).length === 0 ? (
+                        <div className="text-[11px] text-slate-500 text-center py-3">予備の装備品はありません</div>
+                      ) : (
+                        <div className="space-y-2">
+                          {saveData.inventoryEquipments.map((item) => (
+                            <div
+                              key={item.uid}
+                              className="bg-slate-950 border border-slate-800 rounded-xl p-2.5 flex items-start justify-between gap-2"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="font-extrabold text-slate-100">
+                                  <span className="text-amber-300 mr-1">[{EQUIPMENT_SLOT_META[item.slot]?.label}]</span>
+                                  {item.name} {(item.enhanceLevel || 0) > 0 ? `+${item.enhanceLevel}` : ''}
+                                </div>
+                                {renderEquipmentSpecs(item)}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextSave = safeClone(saveData);
+                                  nextSave.inventoryEquipments = nextSave.inventoryEquipments.filter((x) => x.uid !== item.uid);
+                                  if (isPlayerSelected) {
+                                    if (nextSave.equipments[item.slot]) {
+                                      nextSave.inventoryEquipments.push(nextSave.equipments[item.slot]);
+                                    }
+                                    nextSave.equipments[item.slot] = item;
+                                  } else {
+                                    const member = nextSave.party.find((m) => m.id === activeUnit.id);
+                                    if (member) {
+                                      if (member.equipments[item.slot]) {
+                                        const oldSell = Math.round((member.equipments[item.slot].baseValue || 1000) * 0.6);
+                                        nextSave.worldState.yen += oldSell;
+                                      }
+                                      member.equipments[item.slot] = item;
+                                      member.affection = clamp((member.affection || 0) + 15, 0, 1000);
+                                      member.trust = clamp((member.trust || 0) + 12, 0, 1000);
+                                    }
+                                  }
+                                  setSaveData(nextSave);
+                                }}
+                                className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-slate-950 font-extrabold text-[10px] shrink-0"
+                              >
+                                {isPlayerSelected ? '装備する' : '贈与して装備'}
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </section>
+                  </div>
+                )}
+
+                {/* サブタブ④：スキル（最大2枠ずつの着脱切替対応） */}
+                {partySubTab === 'skill' && (() => {
+                  const unitActives = isPlayerSelected ? skills.active : activeUnit.activeSkills || [];
+                  const unitPassives = isPlayerSelected ? skills.passive : activeUnit.passiveSkills || [];
+                  const eqActIds = isPlayerSelected ? skills.equippedActiveIds : activeUnit.equippedActiveIds || [];
+                  const eqPasIds = isPlayerSelected ? skills.equippedPassiveIds : activeUnit.equippedPassiveIds || [];
+
+                  const handleToggleSkillEquip = (kind, skillId) => {
+                    const nextSave = safeClone(saveData);
+                    if (isPlayerSelected) {
+                      const arrKey = kind === 'active' ? 'equippedActiveIds' : 'equippedPassiveIds';
+                      const cur = nextSave.skills[arrKey] || [];
+                      if (cur.includes(skillId)) {
+                        nextSave.skills[arrKey] = cur.filter((id) => id !== skillId);
+                      } else if (cur.length < 2) {
+                        nextSave.skills[arrKey] = [...cur, skillId];
+                      } else {
+                        nextSave.skills[arrKey] = [cur[1], skillId];
+                      }
+                    } else {
+                      const member = nextSave.party.find((m) => m.id === activeUnit.id);
+                      if (!member) return;
+                      const arrKey = kind === 'active' ? 'equippedActiveIds' : 'equippedPassiveIds';
+                      const cur = member[arrKey] || [];
+                      if (cur.includes(skillId)) {
+                        member[arrKey] = cur.filter((id) => id !== skillId);
+                      } else if (cur.length < 2) {
+                        member[arrKey] = [...cur, skillId];
+                      } else {
+                        member[arrKey] = [cur[1], skillId];
+                      }
+                    }
+                    setSaveData(nextSave);
+                  };
+
+                  return (
+                    <div className="space-y-3 text-xs">
+                      <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2">
+                        <h3 className="font-extrabold text-amber-200">
+                          アクティブスキル（装備中 {eqActIds.length}/2）
+                        </h3>
+                        {unitActives.map((sk) => {
+                          const isEq = eqActIds.includes(sk.id);
+                          return (
+                            <div
+                              key={sk.id}
+                              className={`bg-slate-950 border rounded-xl p-2.5 space-y-1.5 ${
+                                isEq ? 'border-amber-400/60' : 'border-slate-800'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-extrabold text-slate-100">{sk.name}</span>
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-[10px] font-mono text-sky-300">
+                                    消費 {sk.resourceType.toUpperCase()} {sk.cost}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleSkillEquip('active', sk.id)}
+                                    className={`px-2 py-0.5 rounded text-[10px] font-extrabold ${
+                                      isEq
+                                        ? 'bg-amber-500 text-slate-950'
+                                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                                    }`}
+                                  >
+                                    {isEq ? '装備中' : 'セット'}
+                                  </button>
+                                </div>
+                              </div>
+                              <p className="text-[10px] text-slate-400">{sk.description}</p>
+                            </div>
+                          );
+                        })}
+                      </section>
+
+                      <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2">
+                        <h3 className="font-extrabold text-emerald-200">
+                          パッシブスキル（装備中 {eqPasIds.length}/2）
+                        </h3>
+                        {unitPassives.map((ps) => {
+                          const isEq = eqPasIds.includes(ps.id);
+                          return (
+                            <div
+                              key={ps.id}
+                              className={`bg-slate-950 border rounded-xl p-2.5 space-y-1.5 ${
+                                isEq ? 'border-emerald-500/50' : 'border-slate-800'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-extrabold text-slate-100">{ps.name}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleSkillEquip('passive', ps.id)}
+                                  className={`px-2 py-0.5 rounded text-[10px] font-extrabold ${
+                                    isEq
+                                      ? 'bg-emerald-500 text-slate-950'
+                                      : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                                  }`}
+                                >
+                                  {isEq ? '発動中' : 'セット'}
+                                </button>
+                              </div>
+                              <p className="text-[10px] text-slate-400">{ps.description}</p>
+                            </div>
+                          );
+                        })}
+                      </section>
+                    </div>
+                  );
+                })()}
+              </div>
+            );
+          })()}
+
+          {/* ==================== 5. 休息・情勢タブ ==================== */}
+          {activeTab === 'rest' && (
+            <div className="space-y-3 text-xs">
+              {/* 現在の世界情勢 */}
+              <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2">
+                <h2 className="text-sm font-extrabold text-amber-200">城塞都市と大陸の情勢</h2>
+                <div className="bg-slate-950 border border-rose-500/30 rounded-xl p-2.5 space-y-1">
+                  <div className="text-[10px] font-extrabold text-rose-300">【大情勢・30日周期】{majorEvt.title}</div>
+                  <p className="text-[11px] text-slate-300 leading-relaxed">{majorEvt.summary}</p>
+                </div>
+                <div className="bg-slate-950 border border-sky-500/30 rounded-xl p-2.5 space-y-1">
+                  <div className="text-[10px] font-extrabold text-sky-300">【地域動向・5日周期】{minorEvt.title}</div>
+                  <p className="text-[11px] text-slate-300 leading-relaxed">{minorEvt.summary}</p>
+                </div>
+              </section>
+
+              {/* 本日の行動記録 */}
+              <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2">
+                <h3 className="font-extrabold text-slate-200">{worldState.day}日目の行動ログ</h3>
+                <ul className="bg-slate-950 border border-slate-800 rounded-xl p-2.5 space-y-1 text-[11px] text-slate-300">
+                  {(worldState.dailyLogs || []).map((lg, idx) => (
+                    <li key={`dlg_${idx}`}>・{lg}</li>
+                  ))}
+                </ul>
+              </section>
+
+              {/* 宿泊・野営と一日の終わりの物語選択 */}
+              <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2.5">
+                <div>
+                  <h3 className="font-extrabold text-amber-200">宿泊・野営して翌日へ進む</h3>
+                  <p className="text-[10px] text-slate-400 mt-0.5">
+                    一晩休むとHP・SP・MPと本日の行動回数・会話回数が回復します。
+                  </p>
+                </div>
+
+                {/* 一日の終わりの物語テーマ選択 */}
+                <div className="space-y-1.5">
+                  <div className="text-[10px] font-bold text-sky-300">一日の終わりの手記テーマ</div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {Object.values(STORY_THEMES).map((th) => (
+                      <button
+                        key={th.id}
+                        type="button"
+                        onClick={() => setSelectedStoryTheme(th.id)}
+                        className={`p-2 rounded-xl border text-left transition ${
+                          selectedStoryTheme === th.id
+                            ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                            : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        <div className="font-extrabold text-[11px]">{th.label}</div>
+                        <div className="text-[9px] mt-0.5 opacity-80 line-clamp-2">{th.desc}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 宿泊・野営スポット一覧 */}
+                <div className="space-y-2 pt-1">
+                  {LODGING_SPOTS.map((spot) => {
+                    const lockedFame = spot.minFame && reputation.fame < spot.minFame;
+                    return (
+                      <div
+                        key={spot.id}
+                        className="bg-slate-950 border border-slate-800 rounded-xl p-2.5 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-extrabold text-slate-100">{spot.name}</span>
+                          <span className="font-mono font-extrabold text-amber-300 shrink-0">
+                            {spot.cost === 0 ? '無料' : formatYen(spot.cost)}
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-slate-400">{spot.desc}</p>
+                        <div className="flex items-center justify-between gap-2 pt-0.5">
+                          <span className="text-[10px] text-emerald-300 font-bold truncate">{spot.buffLabel}</span>
+                          <button
+                            type="button"
+                            disabled={isGenerating || Boolean(lockedFame)}
+                            onClick={() => handleSleepAtLodging(spot)}
+                            className={`px-3 py-1.5 rounded-lg font-extrabold text-[11px] shrink-0 ${
+                              lockedFame
+                                ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                                : 'bg-amber-600 hover:bg-amber-500 text-slate-950'
+                            }`}
+                          >
+                            {lockedFame ? `要知名度${spot.minFame}` : 'ここで休む'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+
+              {/* 冒険者の手記（クロニクル履歴） */}
+              <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2">
+                <h3 className="font-extrabold text-slate-200">ギルド年代記・冒険者の手記（最新{Math.min(10, chronicle.length)}件）</h3>
+                <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                  {chronicle.slice(0, 10).map((entry) => (
+                    <div key={entry.id} className="bg-slate-950 border border-slate-800 rounded-xl p-2.5 space-y-1">
+                      <div className="flex items-center justify-between text-[10px]">
+                        <span className="px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 font-bold">
+                          {entry.day}日目・{entry.tag}
+                        </span>
+                      </div>
+                      <div className="font-extrabold text-slate-100 text-[11px]">{entry.title}</div>
+                      <p className="text-[11px] text-slate-300 leading-relaxed whitespace-pre-wrap">{entry.text}</p>
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              <AiSettingsPanel />
+
+              {/* セーブデータ管理（書き出し・読み込み・初期化） */}
+              <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2">
+                <h3 className="font-extrabold text-slate-200">冒険記録（セーブデータ）管理</h3>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const blob = new Blob([JSON.stringify(saveData, null, 2)], { type: 'application/json' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `chronicle_of_guilds_${profile.name}_day${worldState.day}.json`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                    }}
+                    className="py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-sky-300"
+                  >
+                    JSON書き出し保存
+                  </button>
+
+                  {!confirmResetStep ? (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmResetStep(true)}
+                      className="py-2 rounded-xl bg-slate-800 hover:bg-rose-950 border border-slate-700 text-[11px] font-bold text-rose-300"
+                    >
+                      最初からやり直す
+                    </button>
+                  ) : (
+                    <div className="flex gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          localStorage.removeItem(SAVE_KEY);
+                          BACKUP_KEYS.forEach((k) => localStorage.removeItem(k));
+                          try {
+                            sessionStorage.removeItem(SAVE_KEY);
+                            window.name = '';
+                          } catch (_e) {
+                            // ignore
+                          }
+                          setConfirmResetStep(false);
+                          setSaveData(null);
+                        }}
+                        className="flex-1 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-[10px]"
+                      >
+                        本当に削除
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmResetStep(false)}
+                        className="px-2 py-2 rounded-xl bg-slate-800 text-slate-300 text-[10px]"
+                      >
+                        戻る
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </section>
+            </div>
+          )}
+        </main>
+
+        {/* ==================== 下部固定メインナビゲーションバー ==================== */}
+        <nav className="fixed bottom-0 z-30 w-full max-w-md bg-slate-950/95 backdrop-blur border-t border-slate-800 px-1.5 py-1.5">
+          <div className="grid grid-cols-5 gap-1">
+            {[
+              { id: 'adventure', label: '冒険・依頼', Icon: CompassIcon },
+              { id: 'town', label: '街・取引', Icon: StoreIcon },
+              { id: 'talk', label: '会話', Icon: ChatIcon },
+              { id: 'party', label: '編成・人物', Icon: UsersIcon },
+              { id: 'rest', label: '休息・情勢', Icon: MoonIcon },
+            ].map(({ id, label, Icon }) => {
+              const active = activeTab === id;
+              return (
+                <button
+                  key={`nav_${id}`}
+                  type="button"
+                  onClick={() => setActiveTab(id)}
+                  className={`py-1.5 px-1 rounded-xl flex flex-col items-center justify-center gap-0.5 transition ${
+                    active
+                      ? 'bg-amber-500/20 border border-amber-400/70 text-amber-300'
+                      : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                  }`}
+                >
+                  <Icon className="w-4 h-4" />
+                  <span className="text-[10px] font-extrabold leading-none">{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      </div>
+
+      {/* ==================== リアルタイム戦闘チャットウインドウ（0.5秒ステップ進行） ==================== */}
+      {liveCombatModal && (() => {
+        const events = liveCombatModal.sim?.chatEvents || [];
+        const visibleEvents = events.slice(0, combatVisibleCount);
+        const isFinished = combatVisibleCount >= events.length;
+        const latestSnap = visibleEvents[visibleEvents.length - 1]?.snap || {
+          enemyHp: 100,
+          enemyMaxHp: 100,
+          allies: [],
+        };
+        const enemyHpPct = Math.max(
+          0,
+          Math.min(100, Math.round((latestSnap.enemyHp / Math.max(1, latestSnap.enemyMaxHp)) * 100))
+        );
+
+        return (
+          <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-3">
+            <div className="w-full max-w-md bg-slate-900 border-2 border-amber-400/80 rounded-2xl flex flex-col max-h-[88vh] shadow-2xl overflow-hidden">
+              <div className="bg-slate-950 border-b border-slate-800 px-3.5 py-2.5 space-y-2 shrink-0">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-bold text-amber-400 truncate">{liveCombatModal.stepName}</div>
+                    <div className="text-xs font-extrabold text-rose-200 truncate">
+                      敵：{liveCombatModal.sim.enemyName}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setCombatPlaybackMs((ms) => (ms === 500 ? 200 : 500))}
+                      className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-sky-300"
+                    >
+                      {combatPlaybackMs === 500 ? '速度: 0.5秒' : '速度: 0.2秒'}
+                    </button>
+                    {!isFinished && (
+                      <button
+                        type="button"
+                        onClick={() => setCombatVisibleCount(events.length)}
+                        className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-amber-300"
+                      >
+                        全表示
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="space-y-0.5">
+                  <div className="flex justify-between text-[10px] font-mono">
+                    <span className="text-rose-300 font-bold">ENEMY HP</span>
+                    <span className="text-slate-300">
+                      {latestSnap.enemyHp} / {latestSnap.enemyMaxHp}
+                    </span>
+                  </div>
+                  <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-gradient-to-r from-rose-600 to-rose-400 transition-all duration-300"
+                      style={{ width: `${enemyHpPct}%` }}
+                    />
+                  </div>
+                </div>
+
+                {latestSnap.allies && latestSnap.allies.length > 0 && (
+                  <div className="grid grid-cols-4 gap-1 pt-0.5">
+                    {latestSnap.allies.map((al) => {
+                      const pct = Math.max(0, Math.min(100, Math.round((al.hp / Math.max(1, al.maxHp)) * 100)));
+                      return (
+                        <div key={`snap_${al.id}`} className="bg-slate-900 border border-slate-800 rounded px-1.5 py-0.5">
+                          <div className="text-[9px] font-bold text-slate-200 truncate">{al.name}</div>
+                          <div className="w-full h-1 bg-slate-800 rounded-full overflow-hidden mt-0.5">
+                            <div
+                              className={`h-full transition-all duration-300 ${
+                                pct <= 25 ? 'bg-rose-500' : pct <= 55 ? 'bg-amber-400' : 'bg-emerald-400'
+                              }`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                          <div className="text-[8px] font-mono text-right text-slate-400">
+                            {al.hp}/{al.maxHp}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-3 space-y-2.5 bg-slate-950/70">
+                {visibleEvents.map((ev) => {
+                  if (ev.type === 'turn') {
+                    return (
+                      <div key={ev.id} className="py-1 text-center">
+                        <span className="inline-block px-3 py-0.5 rounded-full bg-slate-900 border border-slate-700 text-[11px] font-extrabold text-amber-300 tracking-wider">
+                          {ev.text}
+                        </span>
+                      </div>
+                    );
+                  }
+
+                  if (ev.type === 'narration') {
+                    return (
+                      <div key={ev.id} className="text-center text-xs font-bold text-slate-200 py-0.5">
+                        {ev.text}
+                      </div>
+                    );
+                  }
+
+                  if (ev.type === 'damage') {
+                    const boxStyle =
+                      ev.variant === 'enemy_hit'
+                        ? 'bg-rose-950/60 border-rose-500/60 text-rose-200'
+                        : ev.variant === 'evade'
+                        ? 'bg-sky-950/60 border-sky-400/60 text-sky-200'
+                        : ev.variant === 'heal'
+                        ? 'bg-emerald-950/60 border-emerald-400/60 text-emerald-200'
+                        : ev.variant === 'crit'
+                        ? 'bg-amber-950/70 border-amber-400/80 text-amber-200'
+                        : 'bg-slate-900/90 border-slate-600 text-slate-100';
+
+                    return (
+                      <div key={ev.id} className="flex justify-center py-0.5">
+                        <div className={`px-3 py-1 rounded-lg border text-[11px] font-extrabold text-center shadow-sm ${boxStyle}`}>
+                          ［{ev.text}］
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  if (ev.type === 'enemy_speech') {
+                    return (
+                      <div key={ev.id} className="flex justify-start">
+                        <div className="max-w-[82%] bg-rose-950/45 border border-rose-500/40 rounded-2xl rounded-bl-sm px-3 py-2 text-xs text-rose-100 shadow">
+                          <div className="text-[10px] font-extrabold text-rose-300 mb-0.5">{ev.speaker}</div>
+                          <p className="leading-relaxed">「{ev.text}」</p>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div key={ev.id} className="flex justify-end">
+                      <div className="max-w-[82%] bg-sky-950/55 border border-sky-400/45 rounded-2xl rounded-br-sm px-3 py-2 text-xs text-sky-100 shadow">
+                        <div className="text-[10px] font-extrabold text-sky-300 text-right mb-0.5">{ev.speaker}</div>
+                        <p className="leading-relaxed">「{ev.text}」</p>
+                      </div>
+                    </div>
+                  );
+                })}
+                <div ref={combatChatEndRef} />
+              </div>
+
+              <div className="bg-slate-950 border-t border-slate-800 p-3 shrink-0">
+                {!isFinished ? (
+                  <div className="flex items-center justify-center gap-2 py-2 text-xs font-bold text-amber-300">
+                    <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping" />
+                    <span>戦闘進行中...（{combatVisibleCount} / {events.length}）</span>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => finalizeStepWithOptionalCombat(liveCombatModal.sim)}
+                    className={`w-full py-2.5 rounded-xl font-extrabold text-xs shadow-lg transition ${
+                      liveCombatModal.sim.outcome === 'victory'
+                        ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                        : liveCombatModal.sim.outcome === 'retreat'
+                        ? 'bg-sky-500 hover:bg-sky-400 text-slate-950'
+                        : 'bg-rose-600 hover:bg-rose-500 text-white'
+                    }`}
+                  >
+                    {liveCombatModal.sim.outcome === 'victory'
+                      ? '勝利を収めた！ 次の行程・戦果確認へ進む'
+                      : liveCombatModal.sim.outcome === 'retreat'
+                      ? '戦略撤退完了 — 街へ帰還する'
+                      : '力尽きた……結果を確認する'}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ==================== 行程ダイス判定結果＆掛け合いモーダル ==================== */}
+      {dicePopup && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-slate-900 border-2 border-amber-400/70 rounded-2xl p-4 space-y-3 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+              <span className="text-xs font-extrabold text-amber-300">{dicePopup.step.name}</span>
+              <span className="px-2 py-0.5 rounded bg-slate-800 font-mono text-xs font-extrabold text-sky-300">
+                2D6({dicePopup.die1}+{dicePopup.die2}) + {dicePopup.statBonus} = {dicePopup.totalRoll}
+              </span>
+            </div>
+
+            <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-1.5 text-xs">
+              <div className="font-extrabold text-sm text-amber-200">{dicePopup.titleLabel}</div>
+              <p className="text-slate-300 leading-relaxed">{dicePopup.summaryText}</p>
+            </div>
+
+            <div className="space-y-2 max-h-48 overflow-y-auto">
+              {(dicePopup.dialogues || []).map((d, i) => (
+                <div key={`dl_${i}`} className="bg-slate-950/90 border border-slate-800 rounded-xl p-2.5 text-xs">
+                  <div className="flex items-center gap-1.5 text-[10px] mb-1">
+                    <span className="font-extrabold text-amber-300">{d.speaker}</span>
+                    {d.roleTag && <span className="text-slate-500">({d.roleTag})</span>}
+                  </div>
+                  <p className="text-slate-200 leading-relaxed">{d.text}</p>
+                </div>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleConfirmStepOutcome}
+              className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs shadow-lg"
+            >
+              {dicePopup.needsCombat ? '戦闘を開始する' : '次の行程へ進む'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== 画面中央ポップアップウィンドウ（キュー順次表示） ==================== */}
+      {currentPopup && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-slate-900 border-2 border-amber-400/80 rounded-2xl p-4 space-y-3 shadow-2xl">
+            <div className="border-b border-slate-800 pb-2">
+              <h3 className="text-base font-extrabold text-amber-300 text-center">{currentPopup.title}</h3>
+            </div>
+
+            {Array.isArray(currentPopup.bullets) && currentPopup.bullets.length > 0 && (
+              <ul className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-1.5 text-xs text-slate-200">
+                {currentPopup.bullets.map((b, idx) => (
+                  <li key={`pb_${idx}`} className="leading-relaxed">
+                    ・{b}
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {Array.isArray(currentPopup.dialogues) && currentPopup.dialogues.length > 0 && (
+              <div className="space-y-2 max-h-48 overflow-y-auto">
+                {currentPopup.dialogues.map((d, idx) => (
+                  <div key={`pd_${idx}`} className="bg-slate-950/90 border border-slate-800 rounded-xl p-2.5 text-xs">
+                    <div className="font-extrabold text-[11px] text-sky-300 mb-1">{d.speaker}</div>
+                    <p className="text-slate-200 leading-relaxed">{d.text}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setPopupQueue((prev) => prev.slice(1))}
+              className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs shadow"
+            >
+              確認して閉じる
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== 一日の終わりの物語モーダル ==================== */}
+      {nightStoryModal && (
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-slate-900 border border-amber-400/60 rounded-2xl p-4 space-y-3 shadow-2xl">
+            <div className="border-b border-slate-800 pb-2">
+              <div className="text-[10px] font-bold text-amber-400">
+                {nightStoryModal.day}日目の夜 — {nightStoryModal.spotName}
+              </div>
+              <h3 className="text-sm font-extrabold text-slate-100 mt-0.5">{nightStoryModal.title}</h3>
+            </div>
+            <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 max-h-72 overflow-y-auto text-xs text-slate-200 leading-relaxed whitespace-pre-wrap">
+              {nightStoryModal.story}
+            </div>
+            <div className="text-[11px] text-emerald-300 font-bold">
+              翌日の効果：{nightStoryModal.buffLabel}
+            </div>
+            <button
+              type="button"
+              onClick={() => setNightStoryModal(null)}
+              className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs"
+            >
+              新しい朝を迎える
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== AI生成中オーバーレイ ==================== */}
+      {isGenerating && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-amber-400/60 rounded-2xl px-5 py-4 text-center space-y-2 shadow-2xl">
+            <div className="w-6 h-6 border-2 border-amber-400 border-t-transparent rounded-full animate-spin mx-auto" />
+            <div className="text-xs font-bold text-amber-200">{loadingLabel || '読み込み中...'}</div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
