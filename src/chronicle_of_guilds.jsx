@@ -517,9 +517,12 @@ function loadFromAnyBackup() {
 // キー未設定時は従来どおり Gemini Canvas の自動認証を前提とした呼び出しを行う。
 // ---------------------------------------------------------------------------
 const AI_SETTINGS_KEY = 'chronicle_of_guilds_ai_settings';
-const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+// モデルは頻繁に入れ替わるため、既定値は最新Flashを指すエイリアスにし、
+// 見つからない場合は ListModels で利用可能なモデルを取得して自動で選び直す。
+const DEFAULT_GEMINI_MODEL = 'gemini-flash-latest';
 const CANVAS_GEMINI_MODEL = 'gemini-2.5-flash-preview-09-2025';
-const GEMINI_TIMEOUT_MS = 30000;
+const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+const GEMINI_TIMEOUT_MS = 60000;
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
@@ -574,7 +577,9 @@ function useAiState() {
 }
 
 function describeAiError(err) {
-  if (err?.name === 'TimeoutError' || err?.name === 'AbortError') return '応答がタイムアウトしました（30秒）';
+  if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+    return `応答がタイムアウトしました（${GEMINI_TIMEOUT_MS / 1000}秒）`;
+  }
   if (err?.name === 'DataCloneError') {
     return 'この表示環境では通信が中継・制限されています。HTMLファイルをダウンロードし、SafariやChromeで直接開いてください';
   }
@@ -587,10 +592,77 @@ function describeAiError(err) {
   if (status === 400 && /API key/i.test(detail)) return 'APIキーが無効です。キーを確認してください';
   if (status === 400) return `リクエストが拒否されました（${detail.slice(0, 80)}）`;
   if (status === 401 || status === 403) return 'APIキーに権限がありません。キーを確認してください';
-  if (status === 404) return 'モデルが見つかりません。モデル名を確認してください';
+  if (status === 404) return 'モデルが見つかりません。「保存して接続テスト」で利用可能なモデルを選び直してください';
   if (status === 429) return '利用回数の上限に達しました。しばらく待ってから再度お試しください';
   if (status >= 500) return `Gemini側のエラーです（HTTP ${status}）`;
   return detail || '不明なエラー';
+}
+
+// アプリ内プレビュー等では fetch が postMessage で中継され、AbortSignal を渡すと
+// DataCloneError になる。そのため signal は渡さず、タイムアウトは Promise.race で判定する。
+// HTTPエラーは本文の error.message と httpStatus を持つ Error にして投げる。
+async function fetchGeminiJson(url, init) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error('timeout');
+      err.name = 'TimeoutError';
+      reject(err);
+    }, GEMINI_TIMEOUT_MS);
+  });
+  try {
+    const resp = await Promise.race([fetch(url, init), timeout]);
+    if (!resp.ok) {
+      let detail = `HTTP ${resp.status}`;
+      try {
+        const errJson = await resp.json();
+        if (errJson?.error?.message) detail = errJson.error.message;
+      } catch (_e) {
+        // 本文なし
+      }
+      const err = new Error(detail);
+      err.httpStatus = resp.status;
+      throw err;
+    }
+    return await resp.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// このキーで generateContent に使えるテキスト生成モデルの一覧（新しい順ではなくAPIの返却順）
+async function fetchAvailableModels(apiKey) {
+  const json = await fetchGeminiJson(`${GEMINI_API_BASE}/models?pageSize=1000`, {
+    method: 'GET',
+    headers: { 'x-goog-api-key': apiKey },
+  });
+  const excluded = /tts|image|embedding|live|audio|veo|imagen|aqa|robotics|computer-use|native|learnlm|gemma/i;
+  return (json?.models || [])
+    .filter((m) => (m.supportedGenerationMethods || []).includes('generateContent'))
+    .map((m) => ({ id: String(m.name || '').replace(/^models\//, ''), label: m.displayName || '' }))
+    .filter((m) => m.id.startsWith('gemini') && !excluded.test(m.id));
+}
+
+// 一覧から推奨モデルを選ぶ：安定版のFlash（lite以外）で最もバージョンが新しいもの
+function pickRecommendedModel(models) {
+  if (!models.length) return null;
+  const version = (id) => {
+    const m = id.match(/gemini-(\d+(?:\.\d+)?)/);
+    return m ? parseFloat(m[1]) : 0;
+  };
+  const isUnstable = (id) => /preview|exp|latest/.test(id);
+  const tiers = [
+    (id) => /flash/.test(id) && !/lite/.test(id) && !isUnstable(id),
+    (id) => id === DEFAULT_GEMINI_MODEL,
+    (id) => /flash/.test(id) && !isUnstable(id),
+    (id) => /flash/.test(id),
+    () => true,
+  ];
+  for (const match of tiers) {
+    const hits = models.filter((m) => match(m.id));
+    if (hits.length) return hits.sort((a, b) => version(b.id) - version(a.id))[0].id;
+  }
+  return null;
 }
 
 async function requestGemini(prompt, responseSchema, settings) {
@@ -598,8 +670,8 @@ async function requestGemini(prompt, responseSchema, settings) {
   const useOwnKey = Boolean(apiKey);
   const modelName = useOwnKey ? model : CANVAS_GEMINI_MODEL;
   const url = useOwnKey
-    ? `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`
-    : `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=`;
+    ? `${GEMINI_API_BASE}/models/${encodeURIComponent(modelName)}:generateContent`
+    : `${GEMINI_API_BASE}/models/${modelName}:generateContent?key=`;
 
   const generationConfig = {
     responseMimeType: 'application/json',
@@ -616,58 +688,55 @@ async function requestGemini(prompt, responseSchema, settings) {
   const headers = { 'Content-Type': 'application/json' };
   if (useOwnKey) headers['x-goog-api-key'] = apiKey;
 
-  // アプリ内プレビュー等では fetch が postMessage で中継され、AbortSignal を渡すと
-  // DataCloneError になる。そのため signal は渡さず、タイムアウトは Promise.race で判定する。
-  let timer;
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => {
-      const err = new Error('timeout');
-      err.name = 'TimeoutError';
-      reject(err);
-    }, GEMINI_TIMEOUT_MS);
+  const json = await fetchGeminiJson(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig }),
   });
+  const candidate = json?.candidates?.[0];
+  // 思考モデルは thought パートを含むことがあるため除外して連結する
+  const rawText = candidate?.content?.parts
+    ?.filter((p) => !p.thought)
+    .map((p) => p.text || '')
+    .join('');
+  if (!rawText) {
+    throw new Error(`空の応答が返りました（${candidate?.finishReason || json?.promptFeedback?.blockReason || '理由不明'}）`);
+  }
   try {
-    const resp = await Promise.race([
-      fetch(url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig }),
-      }),
-      timeout,
-    ]);
-    if (!resp.ok) {
-      let detail = `HTTP ${resp.status}`;
-      try {
-        const errJson = await resp.json();
-        if (errJson?.error?.message) detail = errJson.error.message;
-      } catch (_e) {
-        // 本文なし
-      }
-      const err = new Error(detail);
-      err.httpStatus = resp.status;
-      throw err;
-    }
-    const json = await resp.json();
-    const candidate = json?.candidates?.[0];
-    const rawText = candidate?.content?.parts?.map((p) => p.text || '').join('');
-    if (!rawText) {
-      throw new Error(`空の応答が返りました（${candidate?.finishReason || json?.promptFeedback?.blockReason || '理由不明'}）`);
-    }
-    try {
-      return JSON.parse(rawText);
-    } catch (_e) {
-      throw new Error(`応答のJSONを解析できませんでした（${candidate?.finishReason || '理由不明'}）`);
-    }
-  } finally {
-    clearTimeout(timer);
+    return JSON.parse(rawText);
+  } catch (_e) {
+    throw new Error(`応答のJSONを解析できませんでした（${candidate?.finishReason || '理由不明'}）`);
+  }
+}
+
+// モデルが見つからない（404）場合に、利用可能なモデルへ自動で切り替えて保存する。
+// 切り替え先のモデル名を返す（見つからなければ null）。
+async function recoverModelSetting(settings) {
+  const models = await fetchAvailableModels(settings.apiKey);
+  const next = pickRecommendedModel(models.filter((m) => m.id !== settings.model));
+  if (!next) return null;
+  saveAiSettings({ apiKey: settings.apiKey, model: next });
+  return next;
+}
+
+// 自前キー利用時、モデルが404なら自動で選び直して1回だけ再試行する
+async function requestGeminiWithModelRecovery(prompt, responseSchema, settings) {
+  try {
+    return { result: await requestGemini(prompt, responseSchema, settings), model: settings.model, switchedFrom: null };
+  } catch (err) {
+    if (!settings.apiKey || err?.httpStatus !== 404) throw err;
+    const next = await recoverModelSetting(settings);
+    if (!next) throw err;
+    const result = await requestGemini(prompt, responseSchema, { ...settings, model: next });
+    return { result, model: next, switchedFrom: settings.model };
   }
 }
 
 async function callGeminiWithFallback(prompt, responseSchema, fallbackFn) {
   const settings = loadAiSettings();
   try {
-    const result = await requestGemini(prompt, responseSchema, settings);
-    setAiStatus({ state: 'ok', message: settings.apiKey ? settings.model : 'Canvas' });
+    const { result, model } = await requestGeminiWithModelRecovery(prompt, responseSchema, settings);
+    setAiStatus({ state: 'ok', message: settings.apiKey ? model : 'Canvas' });
     return result;
   } catch (err) {
     setAiStatus({
@@ -688,26 +757,42 @@ function AiSettingsPanel() {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState(null);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [availableModels, setAvailableModels] = useState([]);
 
   const handleSaveAndTest = async (e) => {
     e.preventDefault();
-    const settings = { apiKey: keyInput.trim(), model: modelInput.trim() || DEFAULT_GEMINI_MODEL };
-    if (!settings.apiKey) {
+    const apiKey = keyInput.trim();
+    if (!apiKey) {
       setTestResult({ ok: false, text: 'APIキーを入力してください' });
       return;
     }
-    saveAiSettings(settings);
-    setModelInput(settings.model);
     setTesting(true);
     setTestResult(null);
     try {
-      const res = await requestGemini(
+      // 1. このキーで使えるモデル一覧を取得（キーの有効性確認も兼ねる）
+      const models = await fetchAvailableModels(apiKey);
+      setAvailableModels(models);
+      const requested = modelInput.trim() || DEFAULT_GEMINI_MODEL;
+      const inList = models.some((m) => m.id === requested);
+      const model = inList || models.length === 0 ? requested : pickRecommendedModel(models) || requested;
+      const autoNote = model !== requested ? `「${requested}」は利用できないため「${model}」を自動選択しました。` : '';
+
+      // 2. 保存してから実際に生成できるか確認
+      const settings = { apiKey, model };
+      saveAiSettings(settings);
+      setModelInput(model);
+      const { result: res, model: usedModel, switchedFrom } = await requestGeminiWithModelRecovery(
         '接続確認です。message に「接続成功」とだけ入れたJSONを返してください。',
         { type: 'OBJECT', properties: { message: { type: 'STRING' } }, required: ['message'] },
         settings
       );
-      setAiStatus({ state: 'ok', message: settings.model });
-      setTestResult({ ok: true, text: `保存して接続を確認しました（${settings.model}：${String(res?.message || 'OK').slice(0, 20)}）` });
+      if (switchedFrom) setModelInput(usedModel);
+      const switchNote = switchedFrom ? `「${switchedFrom}」は応答しなかったため「${usedModel}」に切り替えました。` : '';
+      setAiStatus({ state: 'ok', message: usedModel });
+      setTestResult({
+        ok: true,
+        text: `${autoNote}${switchNote}保存して接続を確認しました（${usedModel}：${String(res?.message || 'OK').slice(0, 20)}）`,
+      });
     } catch (err) {
       const msg = describeAiError(err);
       setAiStatus({ state: 'error', message: msg });
@@ -775,16 +860,35 @@ function AiSettingsPanel() {
         <label htmlFor="ai-model" className="block text-[11px] font-bold text-slate-300">
           モデル名
         </label>
-        <input
-          id="ai-model"
-          type="text"
-          value={modelInput}
-          onChange={(e) => setModelInput(e.target.value)}
-          autoComplete="off"
-          spellCheck={false}
-          placeholder={DEFAULT_GEMINI_MODEL}
-          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-[12px] text-slate-100 font-mono"
-        />
+        {availableModels.length > 0 ? (
+          <select
+            id="ai-model"
+            value={modelInput}
+            onChange={(e) => setModelInput(e.target.value)}
+            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-[12px] text-slate-100 font-mono"
+          >
+            {!availableModels.some((m) => m.id === modelInput) && <option value={modelInput}>{modelInput}</option>}
+            {availableModels.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.id}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <input
+            id="ai-model"
+            type="text"
+            value={modelInput}
+            onChange={(e) => setModelInput(e.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+            placeholder={DEFAULT_GEMINI_MODEL}
+            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-[12px] text-slate-100 font-mono"
+          />
+        )}
+        <p className="text-[10px] text-slate-500">
+          接続テスト時に、このキーで使えるモデルの一覧を取得します。使えないモデル名は自動で推奨モデルに切り替わります。
+        </p>
         <div className="grid grid-cols-2 gap-2">
           <button
             type="submit"
