@@ -522,7 +522,7 @@ const AI_SETTINGS_KEY = 'chronicle_of_guilds_ai_settings';
 const DEFAULT_GEMINI_MODEL = 'gemini-flash-latest';
 const CANVAS_GEMINI_MODEL = 'gemini-2.5-flash-preview-09-2025';
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
-const GEMINI_TIMEOUT_MS = 60000;
+const GEMINI_TIMEOUT_MS = 90000;
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
@@ -665,6 +665,20 @@ function pickRecommendedModel(models) {
   return null;
 }
 
+// 思考モデルは既定だと長く考えて応答が遅くなる（ゲーム中の長文生成でタイムアウトする）ため、
+// 世代に合わせて思考を軽くする。受け付けないモデルは記録して以後は送らない。
+const thinkingUnsupportedModels = new Set();
+
+function buildThinkingConfig(modelName) {
+  if (thinkingUnsupportedModels.has(modelName)) return null;
+  if (/^gemini-2\.5-flash/.test(modelName)) return { thinkingBudget: 0 };
+  if (/^gemini-2\.5-pro/.test(modelName)) return { thinkingBudget: 128 };
+  const m = modelName.match(/^gemini-(\d+)/);
+  if (m && Number(m[1]) >= 3) return { thinkingLevel: 'low' };
+  if (/latest/.test(modelName)) return { thinkingLevel: 'low' };
+  return null;
+}
+
 async function requestGemini(prompt, responseSchema, settings) {
   const { apiKey, model } = settings;
   const useOwnKey = Boolean(apiKey);
@@ -680,19 +694,29 @@ async function requestGemini(prompt, responseSchema, settings) {
     // 思考トークンも出力上限に含まれるため、自前キー利用時は余裕を持たせる
     maxOutputTokens: useOwnKey ? 8192 : 1600,
   };
-  if (useOwnKey && /^gemini-2\.5-flash/.test(modelName)) {
-    // 2.5 Flash系は思考を切って応答を速く・JSONの途切れを防ぐ
-    generationConfig.thinkingConfig = { thinkingBudget: 0 };
-  }
+  const thinkingConfig = useOwnKey ? buildThinkingConfig(modelName) : null;
+  if (thinkingConfig) generationConfig.thinkingConfig = thinkingConfig;
 
   const headers = { 'Content-Type': 'application/json' };
   if (useOwnKey) headers['x-goog-api-key'] = apiKey;
 
-  const json = await fetchGeminiJson(url, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig }),
-  });
+  const send = (config) =>
+    fetchGeminiJson(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: config }),
+    });
+
+  let json;
+  try {
+    json = await send(generationConfig);
+  } catch (err) {
+    // モデルが思考設定を受け付けない場合は、設定を外して1回だけ再試行し、以後はそのモデルで送らない
+    if (!thinkingConfig || err?.httpStatus !== 400 || !/think/i.test(err?.message || '')) throw err;
+    thinkingUnsupportedModels.add(modelName);
+    const { thinkingConfig: _omit, ...withoutThinking } = generationConfig;
+    json = await send(withoutThinking);
+  }
   const candidate = json?.candidates?.[0];
   // 思考モデルは thought パートを含むことがあるため除外して連結する
   const rawText = candidate?.content?.parts
@@ -734,14 +758,18 @@ async function requestGeminiWithModelRecovery(prompt, responseSchema, settings) 
 
 async function callGeminiWithFallback(prompt, responseSchema, fallbackFn) {
   const settings = loadAiSettings();
+  const startedAt = Date.now();
+  const elapsed = () => `${((Date.now() - startedAt) / 1000).toFixed(1)}秒`;
   try {
     const { result, model } = await requestGeminiWithModelRecovery(prompt, responseSchema, settings);
-    setAiStatus({ state: 'ok', message: settings.apiKey ? model : 'Canvas' });
+    setAiStatus({ state: 'ok', message: settings.apiKey ? `${model}・${elapsed()}` : 'Canvas' });
     return result;
   } catch (err) {
     setAiStatus({
       state: settings.apiKey ? 'error' : 'nokey',
-      message: settings.apiKey ? describeAiError(err) : 'APIキー未設定のため定型文を使用しました',
+      message: settings.apiKey
+        ? `${describeAiError(err)}（${settings.model}・${elapsed()}）`
+        : 'APIキー未設定のため定型文を使用しました',
     });
     return fallbackFn();
   }
