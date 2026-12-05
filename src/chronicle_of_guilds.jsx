@@ -524,7 +524,7 @@ const CANVAS_GEMINI_MODEL = 'gemini-2.5-flash-preview-09-2025';
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const GEMINI_TIMEOUT_MS = 90000;
 // 画面に表示する版。ブラウザが古い版を表示していないか確認するために使う
-const APP_BUILD = '2026-12-05 #7';
+const APP_BUILD = '2026-12-05 #8';
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
@@ -1083,6 +1083,7 @@ const SCENE_KIND_META = {
   accept: { label: '依頼受託', min: 3, max: 5 },
   step: { label: '行程の現地イベント', min: 2, max: 4 },
   complete: { label: '依頼の決着・帰還', min: 3, max: 6 },
+  shop: { label: '店での取引', min: 1, max: 2 },
 };
 
 // 登場人物1人分：name / roleTag（表示用の役割）/ firstPerson / profile（AIに渡す人物像）
@@ -1115,6 +1116,7 @@ function castFromMember(m, roleTag) {
         ? `専門・コネ：${m.freeText?.specialtyAndConnections || m.specialtyAndConnections}`
         : '',
       typeof m.trust === 'number' ? `主人公への信頼度：${m.trust}/1000` : '',
+      typeof m.affection === 'number' ? `主人公への好感度：${m.affection}/1000` : '',
     ]
       .filter(Boolean)
       .join('／'),
@@ -1169,8 +1171,7 @@ function buildScenePrompt(spec) {
 【場面】${meta.label}：${spec.place}
 【時間・天候】${ws.day || 1}日目の${ws.timeOfDay || '昼'}／${ws.weather?.label || '曇り'}（${ws.weatherHint || ''}）
 【世界情勢】${ws.major || ''}／${ws.minor || ''}
-【依頼】「${spec.mission.title}」依頼人：${spec.mission.client}／目的：${spec.mission.purpose}／標的：${spec.mission.enemy}
-【登場人物】
+${spec.mission ? `【依頼】「${spec.mission.title}」依頼人：${spec.mission.client}／目的：${spec.mission.purpose}／標的：${spec.mission.enemy}\n` : ''}【登場人物】
 ${castText}
 【この場面の事実】
 ${spec.facts.map((f) => `- ${f}`).join('\n')}
@@ -1178,9 +1179,15 @@ ${prev ? `【直前の場面の会話】${prev}\n` : ''}【演出の狙い】${s
 
 【執筆ルール】
 - atmosphere：その場の空気感と情景を1文で（40〜80文字）。天候と時間帯を活かす。
-- dialogues：${meta.min}〜${meta.max}行の掛け合い。1行は40〜80文字、カギ括弧は付けない。
+${
+    spec.kind === 'shop'
+      ? `- dialogues：店主のセリフを${meta.min}〜${meta.max}行。1行は30〜90文字、カギ括弧は付けない。
+- speaker は店主の名前をそのまま使う。一人称・性格・専門・職人としての腕前（店主Lv）を守る。
+- 主人公への好感度・信頼度に応じて距離感を変える（低ければ素っ気なく、高ければ打ち解けて）。`
+      : `- dialogues：${meta.min}〜${meta.max}行の掛け合い。1行は40〜80文字、カギ括弧は付けない。
 - speaker は登場人物の名前をそのまま使う。各人物の一人称・性格・専門を守り、口調を書き分ける。
-- 主人公の独り言にしない。仲間どうし・相手役も含めて言葉を交わし合う。
+- 主人公の独り言にしない。仲間どうし・相手役も含めて言葉を交わし合う。`
+  }
 - 事実に書かれていない金額・アイテム・人物・結果を作らない。数値は事実にあるものだけ使う。
 - 直前の場面と同じ言い回しを繰り返さない。`;
 }
@@ -1509,6 +1516,50 @@ function buildCompleteSceneSpec(saveData, mission, outcome, facts, extraCast, pr
     facts,
     direction: COMPLETE_DIRECTIONS[outcome] || COMPLETE_DIRECTIONS.clear,
     previousLines: previousLines || [],
+  };
+}
+
+// ---- 店での取引（店主の一言） ----
+// 装備の強さをAIが比較できる形で文章化する
+function describeEquipment(eq) {
+  if (!eq) return 'なし';
+  const statSum = Object.values(eq.stats || {}).reduce((a, b) => a + (Number(b) || 0), 0);
+  const rarity = EQUIPMENT_RARITY_META[eq.rarity]?.label || '並製';
+  const enh = eq.enhanceLevel ? `+${eq.enhanceLevel}` : '';
+  const bonus = eq.enhanceBonusRatio ? `・強化補正+${Math.round(eq.enhanceBonusRatio * 100)}%` : '';
+  return `${eq.name}${enh}（${rarity}・能力合計${statSum}${bonus}）`;
+}
+
+const SHOP_DIRECTIONS = {
+  craft: '完成した特注品を手渡す職人の一言。品の出来（レア度・性能）と、主人公の今の装備や実力との釣り合いに触れる。',
+  sell_loot: '持ち込まれた素材を目利きする一言。素材の価値や使い道、世界情勢との関わりに触れる。',
+  sell_equip: '手放される装備を査定する一言。その装備の評価と、今の装備と比べての感想に触れる。',
+  enhance: '鍛え直した装備を返す一言。装備の伸びしろや持ち主の戦い方に触れる。',
+  enhance_great: '会心の出来で鍛え上げた装備を返す、誇らしげな一言。持ち主の戦い方に合わせた調整に触れる。',
+};
+
+// deal: { kind, facts[] }。rankUps: この取引で上がった店主Lvの配列
+function buildShopSceneSpec(saveData, shopkeeper, slot, deal, rankUps) {
+  const slotLabel = EQUIPMENT_SLOT_META[slot]?.label || '装備';
+  const p = saveData.profile;
+  const equipped = [
+    `${p.name}：${describeEquipment(saveData.equipments?.[slot])}`,
+    ...(saveData.party || []).map((m) => `${m.name}：${describeEquipment(m.equipments?.[slot])}`),
+  ];
+  return {
+    kind: 'shop',
+    place: `${shopkeeper.name}の店（${shopkeeper.roleLabel || '店主'}）`,
+    world: sceneWorld(saveData),
+    mission: null,
+    cast: [castFromMember(shopkeeper, `${shopkeeper.roleLabel || '店主'}・店主Lv.${shopkeeper.craftLevel || 1}`)],
+    facts: [
+      ...deal.facts,
+      ...(rankUps.length > 0 ? [`この仕事で店主の腕が上がり、店主Lv.${rankUps[rankUps.length - 1]}になった`] : []),
+      `客：${p.name}（Lv.${saveData.status?.level || 1}・二つ名「${saveData.reputation?.epithet?.current || '駆け出し'}」・知名度${saveData.reputation?.fame || 0}）`,
+      `一行が今身に着けている${slotLabel}：${equipped.join('／')}`,
+    ],
+    direction: `${SHOP_DIRECTIONS[deal.kind] || SHOP_DIRECTIONS.craft}店主の専門や人生の目的がにじむように。`,
+    previousLines: [],
   };
 }
 
@@ -6388,20 +6439,17 @@ ${combatsText}
                     .map((m) => ({ ownerId: m.id, ownerName: m.name, eq: m.equipments[townSubTab] })),
                 ].filter(Boolean);
 
-                const addCrafterExpAndNotify = (nextSave, targetCrafter, gainedExp, title, bullets, lineText) => {
+                // 取引の結果を反映し、店主の一言をAIで生成する（deal: { kind, facts[] }）
+                const addCrafterExpAndNotify = (nextSave, targetCrafter, gainedExp, title, bullets, deal) => {
                   targetCrafter.craftExp = (targetCrafter.craftExp || 0) + gainedExp;
                   targetCrafter.affection = clamp((targetCrafter.affection || 0) + 6, 0, 1000);
                   targetCrafter.trust = clamp((targetCrafter.trust || 0) + 5, 0, 1000);
-                  const popups = [
-                    {
-                      title,
-                      bullets,
-                      dialogues: [{ speaker: targetCrafter.name, text: lineText }],
-                    },
-                  ];
+                  const popups = [{ title, bullets }];
+                  const rankUps = [];
                   while (targetCrafter.craftExp >= targetCrafter.nextCraftExp) {
                     targetCrafter.craftExp -= targetCrafter.nextCraftExp;
                     targetCrafter.craftLevel += 1;
+                    rankUps.push(targetCrafter.craftLevel);
                     targetCrafter.nextCraftExp = Math.round(targetCrafter.nextCraftExp * 1.45);
                     popups.push({
                       title: '職人ランクアップ！',
@@ -6414,14 +6462,10 @@ ${combatsText}
                           ? '「秘伝・神話級特注」の製作依頼が解放されました'
                           : '特注装備の基礎性能と強化上昇幅がさらに向上！',
                       ],
-                      dialogues: [
-                        {
-                          speaker: targetCrafter.name,
-                          text: `「おおっ、今の仕事でまた一つ技術が掴めたぞ！ おかげで${targetCrafter.firstPerson}の腕も上がった、次はもっと凄い業物を打ってやるからな！」`,
-                        },
-                      ],
                     });
                   }
+                  // 取引後の状態（装備・店主Lv・所持金）で一言を作る
+                  popups[0].sceneId = startScene(buildShopSceneSpec(nextSave, targetCrafter, townSubTab, deal, rankUps));
                   setSaveData(nextSave);
                   enqueuePopups(popups);
                 };
@@ -6634,7 +6678,13 @@ ${combatsText}
                                         `【${craftedEq.name}】（${rMeta.label}）を入手`,
                                         `店主経験値 +${expGain}`,
                                       ],
-                                      `「待たせたな、${saveData.profile.name}！ ${targetCrafter.firstPerson}の今の腕で打てる最高の仕上がりだ、大事に使ってくれよ！」`
+                                      {
+                                        kind: 'craft',
+                                        facts: [
+                                          `${tier.name}を ${formatYen(tier.cost)} で依頼され、製作して手渡す`,
+                                          `完成品：${describeEquipment(craftedEq)}${craftedEq.passive ? '・特製加護つき' : ''}`,
+                                        ],
+                                      }
                                     );
                                   }}
                                   className={`px-3.5 py-1.5 rounded-xl font-extrabold text-xs ${
@@ -6693,7 +6743,13 @@ ${combatsText}
                                           `「${def.name}」を ${formatYen(sellPrice)} で売却`,
                                           `${targetCrafter.name}の店主経験値 +${expGain}`,
                                         ],
-                                        `「おっ、いい『${def.name}』を持ち込んでくれたな！ こういう素材が一番腕が鳴るんだよ、高く買い取らせてもらうぜ！」`
+                                        {
+                                          kind: 'sell_loot',
+                                          facts: [
+                                            `素材「${def.name}」を ${formatYen(sellPrice)} で買い取った`,
+                                            `素材の格：${def.rarity === 'super_rare' ? '滅多に見ない超希少品' : def.rarity === 'rare' ? '希少品' : '一般的な素材'}（相場${formatYen(def.baseValue)}）`,
+                                          ],
+                                        }
                                       );
                                     }}
                                     className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[11px]"
@@ -6734,7 +6790,12 @@ ${combatsText}
                                           `「${eq.name}」を ${formatYen(sellPrice)} で売却`,
                                           `${targetCrafter.name}の店主経験値 +${expGain}`,
                                         ],
-                                        `「なるほど、なかなかの業物だな。素材として研究させてもらうよ、毎度あり！」`
+                                        {
+                                          kind: 'sell_equip',
+                                          facts: [
+                                            `未装備の「${describeEquipment(eq)}」を ${formatYen(sellPrice)} で買い取った`,
+                                          ],
+                                        }
                                       );
                                     }}
                                     className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[11px]"
@@ -6830,9 +6891,13 @@ ${combatsText}
                                             `装備性能補正が +${Math.round(targetEq.enhanceBonusRatio * 100)}% に上昇`,
                                             `${targetCrafter.name}の店主経験値 +${expGain}`,
                                           ],
-                                          isGreat
-                                            ? `「会心の出来栄えだ！ ${ownerName}の癖に合わせて完璧に調整しておいたぞ！」`
-                                            : `「よし、しっかり鍛え直したぞ。これで次の戦場でも存分に働いてくれるはずだ！」`
+                                          {
+                                            kind: isGreat ? 'enhance_great' : 'enhance',
+                                            facts: [
+                                              `${ownerName}の装備を ${formatYen(enhCost)} で鍛え直した${isGreat ? '（会心の大成功）' : ''}`,
+                                              `鍛錬後：${describeEquipment(targetEq)}`,
+                                            ],
+                                          }
                                         );
                                       }}
                                       className={`px-3 py-1 rounded-lg font-extrabold text-[11px] ${
