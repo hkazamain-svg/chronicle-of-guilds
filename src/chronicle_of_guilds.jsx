@@ -526,7 +526,7 @@ const CANVAS_GEMINI_MODEL = 'gemini-2.5-flash-preview-09-2025';
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const GEMINI_TIMEOUT_MS = 90000;
 // 画面に表示する版。ブラウザが古い版を表示していないか確認するために使う
-const APP_BUILD = '2026-12-06 #9';
+const APP_BUILD = '2026-12-06 #10';
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
@@ -1138,7 +1138,7 @@ function Portrait({ src, name, size = 'sm', className = '' }) {
   if (src && !broken) {
     return (
       <img
-        src={`portraits/${src}`}
+        src={`portraits/${src.split('/').map(encodeURIComponent).join('/')}`}
         alt={name || ''}
         loading="lazy"
         onError={() => setBroken(true)}
