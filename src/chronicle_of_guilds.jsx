@@ -528,7 +528,7 @@ const GEMINI_TIMEOUT_MS = 90000; // 夜の物語など長文の上限
 const GEMINI_LIST_TIMEOUT_MS = 20000; // モデル一覧の取得
 const GEMINI_SHORT_TIMEOUT_MS = 30000; // 接続テスト・会話劇など短い生成
 // 画面に表示する版。ブラウザが古い版を表示していないか確認するために使う
-const APP_BUILD = '2026-12-06 #11';
+const APP_BUILD = '2026-12-06 #12';
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
@@ -851,6 +851,63 @@ async function callGeminiWithFallback(prompt, responseSchema, fallbackFn) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 接続診断：段階・モデル・設定ごとに所要時間と結果を記録する（キーは結果に含めない）
+// ---------------------------------------------------------------------------
+const DIAG_TIMEOUT_MS = 20000;
+
+function describeDiagEnvironment() {
+  const nav = typeof navigator !== 'undefined' ? navigator : {};
+  const ua = String(nav.userAgent || '');
+  const browser = /CriOS/.test(ua) ? 'Chrome(iOS)' : /FxiOS/.test(ua) ? 'Firefox(iOS)' : /Safari/.test(ua) && /iPhone|iPad/.test(ua) ? 'Safari(iOS)' : /Chrome/.test(ua) ? 'Chrome' : /Safari/.test(ua) ? 'Safari' : 'その他';
+  const os = (ua.match(/OS (\d+[_\d]*) like Mac OS X/) || [])[1];
+  const standalone = nav.standalone === true || (typeof window !== 'undefined' && window.matchMedia?.('(display-mode: standalone)').matches);
+  return [
+    `版：${APP_BUILD}`,
+    `ブラウザ：${browser}${os ? `（iOS ${os.replace(/_/g, '.')}）` : ''}`,
+    `起動方法：${standalone ? 'ホーム画面から' : 'ブラウザで直接'}`,
+    `オンライン：${nav.onLine === false ? 'いいえ' : 'はい'}`,
+    `ページ：${typeof location !== 'undefined' ? location.host || location.protocol : '不明'}`,
+  ];
+}
+
+// 1回分の生成テスト。結果は表示用の1行にまとめる
+async function runDiagGeneration(apiKey, model, variant) {
+  const generationConfig = { maxOutputTokens: 256 };
+  if (variant !== 'minimal') {
+    const thinking = buildThinkingConfig(model);
+    if (thinking) generationConfig.thinkingConfig = thinking;
+  }
+  let prompt = '「OK」とだけ返してください。';
+  if (variant === 'game') {
+    generationConfig.responseMimeType = 'application/json';
+    generationConfig.responseSchema = { type: 'OBJECT', properties: { message: { type: 'STRING' } }, required: ['message'] };
+    generationConfig.maxOutputTokens = 8192;
+    prompt = '接続確認です。message に「接続成功」とだけ入れたJSONを返してください。';
+  }
+  const label = { minimal: '最小', thinking: '思考設定のみ', game: 'ゲーム設定' }[variant];
+  const started = Date.now();
+  const secs = () => `${((Date.now() - started) / 1000).toFixed(1)}秒`;
+  try {
+    const json = await fetchGeminiJson(
+      `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:generateContent`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig }),
+      },
+      DIAG_TIMEOUT_MS
+    );
+    const cand = json?.candidates?.[0];
+    const text = (cand?.content?.parts || []).filter((part) => !part.thought).map((part) => part.text || '').join('');
+    const u = json?.usageMetadata || {};
+    return `○ ${model}［${label}］${secs()}｜終了:${cand?.finishReason || '不明'}｜思考${u.thoughtsTokenCount || 0}/出力${u.candidatesTokenCount || 0}トークン｜「${text.slice(0, 24)}」`;
+  } catch (err) {
+    const detail = err?.httpStatus ? `HTTP ${err.httpStatus}：${String(err.message).slice(0, 80)}` : describeAiError(err);
+    return `× ${model}［${label}］${secs()}｜${detail}`;
+  }
+}
+
 // 「休息・情勢」タブに置くAI設定パネル
 function AiSettingsPanel() {
   const { status, hasKey } = useAiState();
@@ -918,6 +975,60 @@ function AiSettingsPanel() {
       setTestResult({ ok: false, text: `保存しましたが接続に失敗しました：${msg}` });
     } finally {
       setTesting(false);
+    }
+  };
+
+  const [diagRunning, setDiagRunning] = useState(false);
+  const [diagLines, setDiagLines] = useState([]);
+  const [diagCopied, setDiagCopied] = useState(false);
+
+  const handleRunDiagnosis = async () => {
+    const settings = loadAiSettings();
+    if (!settings.apiKey) {
+      setDiagLines(['APIキーを保存してから診断してください']);
+      return;
+    }
+    setDiagRunning(true);
+    setDiagCopied(false);
+    const lines = ['【接続診断】', ...describeDiagEnvironment()];
+    const push = (line) => {
+      lines.push(line);
+      setDiagLines([...lines]);
+    };
+    setDiagLines([...lines]);
+    push(`設定：モデル=${settings.model}／会話劇用=${settings.dialogueModel || '自動'}`);
+
+    // 1. モデル一覧
+    const started = Date.now();
+    let models = [];
+    try {
+      models = await fetchAvailableModels(settings.apiKey);
+      push(`○ モデル一覧 ${((Date.now() - started) / 1000).toFixed(1)}秒｜${models.length}件`);
+    } catch (err) {
+      push(`× モデル一覧 ${((Date.now() - started) / 1000).toFixed(1)}秒｜${describeAiError(err)}`);
+    }
+
+    // 2. メインモデルと会話劇用モデルを、3通りの設定で順番に試す
+    const dialogue = settings.dialogueModel || pickDialogueModel(models, settings.model);
+    const targets = [...new Set([settings.model, dialogue].filter(Boolean))];
+    for (const model of targets) {
+      for (const variant of ['minimal', 'thinking', 'game']) {
+        push(`… ${model}［${{ minimal: '最小', thinking: '思考設定のみ', game: 'ゲーム設定' }[variant]}］を試しています`);
+        const line = await runDiagGeneration(settings.apiKey, model, variant);
+        lines.pop();
+        push(line);
+      }
+    }
+    push('【診断おわり】');
+    setDiagRunning(false);
+  };
+
+  const handleCopyDiagnosis = async () => {
+    try {
+      await navigator.clipboard.writeText(diagLines.join('\n'));
+      setDiagCopied(true);
+    } catch (_e) {
+      setDiagCopied(false);
     }
   };
 
@@ -1071,6 +1182,42 @@ function AiSettingsPanel() {
         <div className={`text-[11px] font-bold ${testResult.ok ? 'text-emerald-300' : 'text-rose-300'}`}>{testResult.text}</div>
       )}
       {statusLine && <div className={`text-[11px] ${statusLine.cls}`}>{statusLine.text}</div>}
+
+      <div className="border-t border-slate-800 pt-2 space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-bold text-slate-300">接続診断</span>
+          <button
+            type="button"
+            onClick={handleRunDiagnosis}
+            disabled={diagRunning || !hasKey}
+            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-[11px] font-bold text-sky-300"
+          >
+            {diagRunning ? '診断中…（最大2分ほど）' : '接続を診断する'}
+          </button>
+        </div>
+        <p className="text-[10px] text-slate-500">
+          モデルごと・設定ごとに Gemini の応答時間を測ります。結果にAPIキーは含まれません。
+        </p>
+        {diagLines.length > 0 && (
+          <>
+            <pre
+              id="ai-diag-result"
+              className="bg-slate-950 border border-slate-800 rounded-lg p-2 text-[10px] leading-relaxed text-slate-300 whitespace-pre-wrap break-all select-all"
+            >
+              {diagLines.join('\n')}
+            </pre>
+            {!diagRunning && (
+              <button
+                type="button"
+                onClick={handleCopyDiagnosis}
+                className="w-full py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-amber-300"
+              >
+                {diagCopied ? 'コピーしました（チャットに貼り付けてください）' : '結果をコピー'}
+              </button>
+            )}
+          </>
+        )}
+      </div>
     </section>
   );
 }
