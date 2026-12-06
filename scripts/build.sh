@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p dist
+node scripts/portraits_manifest.js
 npx esbuild src/entry.jsx --bundle --minify --format=iife --jsx=automatic \
   --define:process.env.NODE_ENV='"production"' --log-level=error --outfile=dist/app.js
 npx tailwindcss -i src/tailwind.css -o dist/app.css --minify 2>/dev/null

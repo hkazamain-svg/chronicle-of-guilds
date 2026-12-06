@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
+// portraits/ フォルダの画像一覧（ビルド時に scripts/portraits_manifest.js が生成）
+import PORTRAIT_MANIFEST from './portraits.generated.json';
 
 // ============================================================================
 // 1. マスターデータ・世界観定義（中世ヨーロッパ風ファンタジー・日本円基準）
@@ -524,7 +526,7 @@ const CANVAS_GEMINI_MODEL = 'gemini-2.5-flash-preview-09-2025';
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const GEMINI_TIMEOUT_MS = 90000;
 // 画面に表示する版。ブラウザが古い版を表示していないか確認するために使う
-const APP_BUILD = '2026-12-05 #8';
+const APP_BUILD = '2026-12-06 #9';
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
@@ -1054,6 +1056,155 @@ function AiSettingsPanel() {
 }
 
 // ============================================================================
+// 3.4 顔グラフィック（96×136 の縦長画像。portraits/<フォルダ>/<ファイル>）
+// 値は "male_ore/01.png" のようなフォルダ相対パスで、キャラクターの portrait に保存する
+// ============================================================================
+const FIRST_PERSON_SLUG = {
+  俺: 'ore',
+  僕: 'boku',
+  私: 'watashi',
+  わし: 'washi',
+  オイラ: 'oira',
+  あたし: 'atashi',
+  わたくし: 'watakushi',
+  ボク: 'boku',
+  ウチ: 'uchi',
+};
+
+// 固定キャラクター（街の店主・ギルド長）のフォルダ
+const FIXED_PORTRAIT_FOLDER = {
+  npc_garick: 'npc_garick',
+  npc_elena: 'npc_elena',
+  npc_valeria: 'npc_valeria',
+  subjugation: 'gm_balzac',
+  exploration: 'gm_cecilia',
+  commerce: 'gm_lorenzo',
+  mediation: 'gm_noir',
+};
+
+function portraitFiles(folder) {
+  return (PORTRAIT_MANIFEST[folder] || []).map((f) => `${folder}/${f}`);
+}
+
+// 主人公の候補：その性別の全フォルダの画像
+function genderPortraits(gender) {
+  const prefix = gender === 'male' ? 'male_' : 'female_';
+  return Object.keys(PORTRAIT_MANIFEST)
+    .filter((folder) => folder.startsWith(prefix))
+    .flatMap(portraitFiles);
+}
+
+function isKnownPortrait(key) {
+  if (!key || typeof key !== 'string') return false;
+  const [folder, file] = key.split('/');
+  return (PORTRAIT_MANIFEST[folder] || []).includes(file);
+}
+
+// 性別・一人称の候補からランダム。その一人称の画像がまだなければ同じ性別の全候補から
+function pickPortrait(gender, firstPerson) {
+  const slug = FIRST_PERSON_SLUG[firstPerson];
+  const own = slug ? portraitFiles(`${gender === 'male' ? 'male' : 'female'}_${slug}`) : [];
+  return pickRandom(own.length > 0 ? own : genderPortraits(gender)) || null;
+}
+
+function fixedPortrait(key) {
+  return portraitFiles(FIXED_PORTRAIT_FOLDER[key])[0] || null;
+}
+
+// 保存済みの顔が今も存在すればそのまま、なければ割り当て直す（画像が後から追加された場合も含む）
+function ensurePortrait(current, gender, firstPerson) {
+  return isKnownPortrait(current) ? current : pickPortrait(gender, firstPerson);
+}
+
+// 頭文字：肩書き（鍛冶師・ギルド長など）を除いた名前の1文字目
+function nameInitial(name = '') {
+  const core = String(name).replace(/^(ギルド長|鍛冶師|防具職人|蒐集家|酒場店主|店主)/, '').trim();
+  return (core || String(name)).charAt(0) || '？';
+}
+
+// 表示サイズ（すべて 96:136 の比率）
+const PORTRAIT_SIZES = {
+  xs: { box: 'w-6 h-[34px]', text: 'text-[10px]' },
+  sm: { box: 'w-9 h-[51px]', text: 'text-sm' },
+  md: { box: 'w-12 h-[68px]', text: 'text-lg' },
+  lg: { box: 'w-24 h-[136px]', text: 'text-3xl' },
+};
+
+function Portrait({ src, name, size = 'sm', className = '' }) {
+  const [broken, setBroken] = useState(false);
+  useEffect(() => setBroken(false), [src]);
+  const dim = PORTRAIT_SIZES[size] || PORTRAIT_SIZES.sm;
+  const box = `${dim.box} shrink-0 rounded-[3px] overflow-hidden ${className}`;
+  if (src && !broken) {
+    return (
+      <img
+        src={`portraits/${src}`}
+        alt={name || ''}
+        loading="lazy"
+        onError={() => setBroken(true)}
+        className={`${box} object-cover bg-stone-800`}
+      />
+    );
+  }
+  // 画像がない間の代わり：枠つきのシルエットと頭文字
+  return (
+    <div
+      role="img"
+      aria-label={name || ''}
+      className={`${box} relative border-2 border-[#8a6f45] bg-gradient-to-b from-[#4a4034] to-[#26211b]`}
+    >
+      <svg viewBox="0 0 96 136" className="absolute inset-0 w-full h-full" aria-hidden="true">
+        <circle cx="48" cy="52" r="22" fill="#6b5d4b" />
+        <path d="M10 136 C12 98 30 84 48 84 C66 84 84 98 86 136 Z" fill="#6b5d4b" />
+      </svg>
+      <span
+        className={`absolute inset-x-0 bottom-[6%] text-center font-extrabold text-[#f1e3c6] ${dim.text}`}
+        style={{ textShadow: '0 1px 2px rgba(0,0,0,0.8)' }}
+      >
+        {nameInitial(name)}
+      </span>
+    </div>
+  );
+}
+
+// 主人公の顔を選ぶグリッド（value が空ならおまかせ）
+function PortraitPicker({ gender, value, onChange, name }) {
+  const options = genderPortraits(gender);
+  return (
+    <div className="space-y-1.5">
+      {options.length === 0 ? (
+        <div className="text-[10px] text-slate-500">
+          顔グラフィックがまだ登録されていません。画像が追加されると、ここから選べるようになります。
+        </div>
+      ) : (
+        <div className="flex flex-wrap gap-1.5 max-h-52 overflow-y-auto p-1 bg-slate-950 border border-slate-800 rounded-xl">
+          <button
+            type="button"
+            onClick={() => onChange('')}
+            className={`w-12 h-[68px] rounded-[3px] border-2 text-[10px] font-bold leading-tight ${
+              !value ? 'border-amber-400 text-amber-200 bg-amber-950/60' : 'border-slate-700 text-slate-400 bg-slate-900'
+            }`}
+          >
+            おまかせ
+          </button>
+          {options.map((key) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => onChange(key)}
+              aria-pressed={value === key}
+              className={`rounded-[4px] p-0.5 ${value === key ? 'ring-2 ring-amber-400' : 'ring-1 ring-transparent'}`}
+            >
+              <Portrait src={key} name={name} size="md" />
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ============================================================================
 // 3.5 リアルタイムAI会話劇（依頼受託・行程・完了の3場面）
 // 定型セリフは持たない。AIが使えない場合は「会話省略」のナレーションのみを出す。
 // 生成結果は演出専用で、報酬や勝敗などゲームの計算には一切影響しない。
@@ -1323,7 +1474,7 @@ function SceneGatedButton({ scene, onClick, label, className }) {
 // 会話劇の表示：生成中は入力中表示、届いたら情景→セリフを1行ずつ流す
 const SCENE_LINE_INTERVAL_MS = 650;
 
-function SceneDialogue({ scene }) {
+function SceneDialogue({ scene, portraitFor }) {
   const status = scene?.status || 'none';
   const total = scene?.lines?.length || 0;
   const [shown, setShown] = useState(0);
@@ -1368,12 +1519,15 @@ function SceneDialogue({ scene }) {
             <p className="text-[11px] text-slate-400 italic leading-relaxed px-1">{scene.atmosphere}</p>
           )}
           {scene.lines.slice(0, shown).map((d, i) => (
-            <div key={`sl_${i}`} className="bg-slate-950/90 border border-slate-800 rounded-xl p-2.5 text-xs">
-              <div className="flex items-center gap-1.5 text-[10px] mb-1">
-                <span className="font-extrabold text-amber-300">{d.speaker}</span>
-                {d.roleTag && <span className="text-slate-500">({d.roleTag})</span>}
+            <div key={`sl_${i}`} className="flex items-start gap-2">
+              <Portrait src={portraitFor ? portraitFor(d.speaker) : null} name={d.speaker} size="sm" />
+              <div className="flex-1 min-w-0 bg-slate-950/90 border border-slate-800 rounded-xl p-2.5 text-xs">
+                <div className="flex items-center gap-1.5 text-[10px] mb-1 flex-wrap">
+                  <span className="font-extrabold text-amber-300">{d.speaker}</span>
+                  {d.roleTag && <span className="text-slate-500">({d.roleTag})</span>}
+                </div>
+                <p className="text-slate-200 leading-relaxed">「{d.text}」</p>
               </div>
-              <p className="text-slate-200 leading-relaxed">「{d.text}」</p>
             </div>
           ))}
           {shown < total && (
@@ -2082,6 +2236,7 @@ function generateSingleTavernCandidate(playerLevel, playerTraitsText = '') {
     name,
     gender,
     firstPerson,
+    portrait: pickPortrait(gender, firstPerson),
     combatRole,
     formation: roleMeta.defaultFormation,
     isFavorite: false,
@@ -2700,6 +2855,10 @@ function sanitizeSaveData(raw) {
     cloned.worldState.weather = rollDailyWeather();
   }
   if (!cloned.profile.stance) cloned.profile.stance = 'balanced';
+  // 顔グラフィック：未設定・削除済みなら割り当て直す（画像が後から追加された場合もここで反映）
+  cloned.profile.portrait = isKnownPortrait(cloned.profile.portrait)
+    ? cloned.profile.portrait
+    : pickPortrait(cloned.profile.gender, null);
   if (!cloned.profile.freeText) {
     cloned.profile.freeText = {
       lifeGoal: '辺境から名を上げる',
@@ -2716,6 +2875,7 @@ function sanitizeSaveData(raw) {
     cloned.party = cloned.party.map((m) => ({
       ...m,
       stance: m.stance || 'balanced',
+      portrait: ensurePortrait(m.portrait, m.gender, m.firstPerson),
       goalContributed: m.goalContributed !== undefined ? m.goalContributed : true,
       freeText: {
         ...m.freeText,
@@ -2733,6 +2893,7 @@ function sanitizeSaveData(raw) {
     cloned.tavernCandidates = cloned.tavernCandidates.map((c) => ({
       ...c,
       goalContributed: Boolean(c.goalContributed),
+      portrait: ensurePortrait(c.portrait, c.gender, c.firstPerson),
       freeText: {
         ...c.freeText,
         specialtyAndConnections: c.freeText?.specialtyAndConnections || pickRandomSpecialtyConnection(),
@@ -3611,6 +3772,8 @@ export default function App() {
   // 新規キャラ作成フォーム状態
   const [createName, setCreateName] = useState('アレン');
   const [createGender, setCreateGender] = useState('male');
+  const [createPortrait, setCreatePortrait] = useState('');
+  const [isEditingPortrait, setIsEditingPortrait] = useState(false);
   const [createGoal, setCreateGoal] = useState('辺境から名を上げ、いつか自分だけの酒場兼ギルド支部を構える');
   const [createStrategy, setCreateStrategy] = useState('敏捷と剣技を磨き、仲間の隊列と引き際を見極めて堅実に生き延びる');
   const [createTraits, setCreateTraits] = useState('打たれ弱いが身のこなしが軽く、観察眼と面倒見の良さに優れる');
@@ -3769,6 +3932,7 @@ export default function App() {
         name: cleanName,
         gender: createGender,
         firstPerson: createGender === 'male' ? '俺' : '私',
+        portrait: createPortrait || pickPortrait(createGender, null),
         formation: 'middle',
         stance: 'balanced',
         freeText: {
@@ -5233,7 +5397,10 @@ ${combatsText}
                 <div className="grid grid-cols-2 gap-1">
                   <button
                     type="button"
-                    onClick={() => setCreateGender('male')}
+                    onClick={() => {
+                      setCreateGender('male');
+                      setCreatePortrait('');
+                    }}
                     className={`py-2 rounded-lg text-xs font-extrabold border transition ${
                       createGender === 'male'
                         ? 'bg-sky-950 border-sky-400 text-sky-200'
@@ -5244,7 +5411,10 @@ ${combatsText}
                   </button>
                   <button
                     type="button"
-                    onClick={() => setCreateGender('female')}
+                    onClick={() => {
+                      setCreateGender('female');
+                      setCreatePortrait('');
+                    }}
                     className={`py-2 rounded-lg text-xs font-extrabold border transition ${
                       createGender === 'female'
                         ? 'bg-rose-950 border-rose-400 text-rose-200'
@@ -5255,6 +5425,11 @@ ${combatsText}
                   </button>
                 </div>
               </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-amber-200 mb-1">顔グラフィック（選ばなければランダム）</label>
+              <PortraitPicker gender={createGender} value={createPortrait} onChange={setCreatePortrait} name={createName} />
             </div>
 
             <div>
@@ -5347,6 +5522,21 @@ ${combatsText}
   const moodMeta = MOOD_META[status.mood] || MOOD_META.calm;
   const minorEvt = worldEvents.current.minor;
   const majorEvt = worldEvents.current.major;
+
+  // 顔グラフィックの解決（id または名前から）
+  const portraitById = (id) => {
+    if (id === 'player') return profile.portrait || null;
+    const fixed = fixedPortrait(id);
+    if (fixed) return fixed;
+    return [...party, ...tavernCandidates].find((x) => x.id === id)?.portrait || null;
+  };
+  const portraitNameMap = new Map();
+  portraitNameMap.set(profile.name, profile.portrait || null);
+  [...party, ...tavernCandidates].forEach((x) => portraitNameMap.set(x.name, x.portrait || null));
+  npcs.forEach((n) => portraitNameMap.set(n.name, fixedPortrait(n.id)));
+  Object.keys(GUILD_META).forEach((gid) => portraitNameMap.set(GUILD_META[gid].master.name, fixedPortrait(gid)));
+  if (escortCompanion) portraitNameMap.set(escortCompanion.name, portraitById(escortCompanion.id));
+  const portraitByName = (name) => portraitNameMap.get(name) || null;
 
   const rosterSlots = [
     {
@@ -5518,22 +5708,25 @@ ${combatsText}
                     setSelectedRosterId(slotUnit.id);
                     setActiveTab('party');
                   }}
-                  className="bg-slate-900/90 border border-slate-800 rounded px-1.5 py-0.5 cursor-pointer"
+                  className="bg-slate-900/90 border border-slate-800 rounded px-1 py-0.5 cursor-pointer flex items-center gap-1 min-w-0"
                 >
-                  <div className="flex items-center justify-between gap-0.5 text-[9px] leading-tight">
-                    <span className="font-bold text-slate-200 truncate">{slotUnit.name}</span>
-                    <span className="text-[8px] text-amber-300/90 shrink-0">[{posShort}]</span>
-                  </div>
-                  <div className="w-full h-1 bg-slate-800 rounded-full overflow-hidden mt-0.5">
-                    <div
-                      className={`h-full transition-all ${
-                        hpPct <= 25 ? 'bg-rose-500' : hpPct <= 55 ? 'bg-amber-400' : 'bg-emerald-400'
-                      }`}
-                      style={{ width: `${hpPct}%` }}
-                    />
-                  </div>
-                  <div className="text-[8px] text-right text-slate-400 font-mono leading-none mt-0.5">
-                    {slotUnit.hp.current}/{slotUnit.hp.max}
+                  <Portrait src={portraitById(slotUnit.id)} name={slotUnit.name} size="xs" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-0.5 text-[9px] leading-tight">
+                      <span className="font-bold text-slate-200 truncate">{slotUnit.name}</span>
+                      <span className="text-[8px] text-amber-300/90 shrink-0">[{posShort}]</span>
+                    </div>
+                    <div className="w-full h-1 bg-slate-800 rounded-full overflow-hidden mt-0.5">
+                      <div
+                        className={`h-full transition-all ${
+                          hpPct <= 25 ? 'bg-rose-500' : hpPct <= 55 ? 'bg-amber-400' : 'bg-emerald-400'
+                        }`}
+                        style={{ width: `${hpPct}%` }}
+                      />
+                    </div>
+                    <div className="text-[8px] text-right text-slate-400 font-mono leading-none mt-0.5">
+                      {slotUnit.hp.current}/{slotUnit.hp.max}
+                    </div>
                   </div>
                 </div>
               );
@@ -6257,7 +6450,9 @@ ${combatsText}
                             }`}
                           >
                             <div className="flex items-start justify-between gap-2">
-                              <div>
+                              <div className="flex items-start gap-2 min-w-0">
+                                <Portrait src={cand.portrait} name={cand.name} size="md" />
+                                <div className="min-w-0">
                                 <div className="flex items-center gap-1.5 flex-wrap">
                                   <span className="font-extrabold text-sm text-slate-100">{cand.name}</span>
                                   <span
@@ -6272,6 +6467,7 @@ ${combatsText}
                                   <span className="px-1.5 py-0.5 rounded bg-slate-800 text-amber-200 text-[10px] font-bold">
                                     {roleMeta.label} Lv.{cand.level}
                                   </span>
+                                </div>
                                 </div>
                               </div>
 
@@ -6940,13 +7136,16 @@ ${combatsText}
                       key={person.id}
                       type="button"
                       onClick={() => setTalkTargetId(person.id)}
-                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border shrink-0 transition ${
+                      className={`pl-1 pr-2.5 py-1 rounded-xl text-[11px] font-bold border shrink-0 transition flex items-center gap-1.5 ${
                         currentTarget?.id === person.id
                           ? 'bg-amber-500/20 border-amber-400 text-amber-200'
                           : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
                       }`}
                     >
-                      [{person.groupLabel}] {person.name}
+                      <Portrait src={portraitById(person.id)} name={person.name} size="xs" />
+                      <span>
+                        [{person.groupLabel}] {person.name}
+                      </span>
                     </button>
                   ))}
                 </div>
@@ -6963,14 +7162,16 @@ ${combatsText}
                         ) : (
                           history.map((turn) => (
                             <div key={turn.id} className="space-y-1.5 text-xs">
-                              <div className="flex justify-end">
-                                <div className="max-w-[82%] bg-amber-600/25 border border-amber-500/40 rounded-2xl rounded-br-sm px-3 py-2 text-amber-100">
+                              <div className="flex justify-end items-end gap-1.5">
+                                <div className="max-w-[72%] bg-amber-600/25 border border-amber-500/40 rounded-2xl rounded-br-sm px-3 py-2 text-amber-100">
                                   <div className="text-[9px] text-amber-300/80 font-bold mb-0.5">{profile.name}</div>
                                   <p className="leading-relaxed">{turn.playerText}</p>
                                 </div>
+                                <Portrait src={profile.portrait} name={profile.name} size="sm" />
                               </div>
-                              <div className="flex justify-start">
-                                <div className="max-w-[85%] bg-slate-950 border border-slate-800 rounded-2xl rounded-bl-sm px-3 py-2 text-slate-200">
+                              <div className="flex justify-start items-end gap-1.5">
+                                <Portrait src={portraitById(currentTarget.id)} name={currentTarget.name} size="sm" />
+                                <div className="max-w-[75%] bg-slate-950 border border-slate-800 rounded-2xl rounded-bl-sm px-3 py-2 text-slate-200">
                                   <div className="flex items-center justify-between gap-2 text-[9px] mb-0.5">
                                     <span className="font-bold text-sky-300">{currentTarget.name}</span>
                                     <span
@@ -7143,12 +7344,30 @@ ${combatsText}
                 {/* サブタブ①：ステータス＆人物設定 */}
                 {partySubTab === 'status' && (
                   <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-3 text-xs">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <span className="text-sm font-extrabold text-slate-100">{displayName}</span>
-                        <span className="ml-2 px-2 py-0.5 rounded bg-slate-800 text-amber-300 font-mono text-[10px] font-bold">
-                          Lv.{displayLevel}
-                        </span>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <Portrait
+                          src={isPlayerSelected ? profile.portrait : activeUnit.portrait}
+                          name={displayName}
+                          size="lg"
+                        />
+                        <div className="min-w-0 space-y-1.5 pt-0.5">
+                          <div>
+                            <span className="text-sm font-extrabold text-slate-100">{displayName}</span>
+                            <span className="ml-2 px-2 py-0.5 rounded bg-slate-800 text-amber-300 font-mono text-[10px] font-bold">
+                              Lv.{displayLevel}
+                            </span>
+                          </div>
+                          {isPlayerSelected && (
+                            <button
+                              type="button"
+                              onClick={() => setIsEditingPortrait((v) => !v)}
+                              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-sky-300"
+                            >
+                              {isEditingPortrait ? '閉じる' : '顔を変更'}
+                            </button>
+                          )}
+                        </div>
                       </div>
                       {isPlayerSelected ? (
                         <button
@@ -7193,6 +7412,20 @@ ${combatsText}
                         </button>
                       )}
                     </div>
+
+                    {isPlayerSelected && isEditingPortrait && (
+                      <PortraitPicker
+                        gender={profile.gender}
+                        value={profile.portrait}
+                        name={profile.name}
+                        onChange={(key) => {
+                          const nextSave = safeClone(saveData);
+                          nextSave.profile.portrait = key || pickPortrait(profile.gender, null);
+                          setSaveData(nextSave);
+                          setIsEditingPortrait(false);
+                        }}
+                      />
+                    )}
 
                     <div className="grid grid-cols-3 gap-1.5 text-[10px]">
                       <div className="bg-slate-950 border border-slate-800 rounded-xl p-2">
@@ -8034,7 +8267,7 @@ ${combatsText}
               <p className="text-slate-300 leading-relaxed">{dicePopup.summaryText}</p>
             </div>
 
-            <SceneDialogue key={dicePopup.sceneId} scene={sceneMap[dicePopup.sceneId]} />
+            <SceneDialogue key={dicePopup.sceneId} scene={sceneMap[dicePopup.sceneId]} portraitFor={portraitByName} />
 
             <SceneGatedButton
               scene={sceneMap[dicePopup.sceneId]}
@@ -8064,7 +8297,7 @@ ${combatsText}
               </ul>
             )}
 
-            {currentPopup.sceneId && <SceneDialogue key={currentPopup.sceneId} scene={sceneMap[currentPopup.sceneId]} />}
+            {currentPopup.sceneId && <SceneDialogue key={currentPopup.sceneId} scene={sceneMap[currentPopup.sceneId]} portraitFor={portraitByName} />}
 
             {Array.isArray(currentPopup.dialogues) && currentPopup.dialogues.length > 0 && (
               <div className="space-y-2 max-h-48 overflow-y-auto">
