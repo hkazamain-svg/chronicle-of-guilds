@@ -524,9 +524,11 @@ const AI_SETTINGS_KEY = 'chronicle_of_guilds_ai_settings';
 const DEFAULT_GEMINI_MODEL = 'gemini-flash-latest';
 const CANVAS_GEMINI_MODEL = 'gemini-2.5-flash-preview-09-2025';
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
-const GEMINI_TIMEOUT_MS = 90000;
+const GEMINI_TIMEOUT_MS = 90000; // 夜の物語など長文の上限
+const GEMINI_LIST_TIMEOUT_MS = 20000; // モデル一覧の取得
+const GEMINI_SHORT_TIMEOUT_MS = 30000; // 接続テスト・会話劇など短い生成
 // 画面に表示する版。ブラウザが古い版を表示していないか確認するために使う
-const APP_BUILD = '2026-12-06 #10';
+const APP_BUILD = '2026-12-06 #11';
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
@@ -590,7 +592,7 @@ function useAiState() {
 
 function describeAiError(err) {
   if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
-    return `応答がタイムアウトしました（${GEMINI_TIMEOUT_MS / 1000}秒）`;
+    return `応答がタイムアウトしました（${(err?.timeoutMs || GEMINI_TIMEOUT_MS) / 1000}秒）`;
   }
   if (err?.name === 'DataCloneError') {
     return 'この表示環境では通信が中継・制限されています。HTMLファイルをダウンロードし、SafariやChromeで直接開いてください';
@@ -614,14 +616,15 @@ function describeAiError(err) {
 // アプリ内プレビュー等では fetch が postMessage で中継され、AbortSignal を渡すと
 // DataCloneError になる。そのため signal は渡さず、タイムアウトは Promise.race で判定する。
 // HTTPエラーは本文の error.message と httpStatus を持つ Error にして投げる。
-async function fetchGeminiJson(url, init) {
+async function fetchGeminiJson(url, init, timeoutMs = GEMINI_TIMEOUT_MS) {
   let timer;
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(() => {
       const err = new Error('timeout');
       err.name = 'TimeoutError';
+      err.timeoutMs = timeoutMs;
       reject(err);
-    }, GEMINI_TIMEOUT_MS);
+    }, timeoutMs);
   });
   try {
     const resp = await Promise.race([fetch(url, init), timeout]);
@@ -645,10 +648,11 @@ async function fetchGeminiJson(url, init) {
 
 // このキーで generateContent に使えるテキスト生成モデルの一覧（新しい順ではなくAPIの返却順）
 async function fetchAvailableModels(apiKey) {
-  const json = await fetchGeminiJson(`${GEMINI_API_BASE}/models?pageSize=1000`, {
-    method: 'GET',
-    headers: { 'x-goog-api-key': apiKey },
-  });
+  const json = await fetchGeminiJson(
+    `${GEMINI_API_BASE}/models?pageSize=1000`,
+    { method: 'GET', headers: { 'x-goog-api-key': apiKey } },
+    GEMINI_LIST_TIMEOUT_MS
+  );
   const excluded = /tts|image|embedding|live|audio|veo|imagen|aqa|robotics|computer-use|native|learnlm|gemma/i;
   return (json?.models || [])
     .filter((m) => (m.supportedGenerationMethods || []).includes('generateContent'))
@@ -692,7 +696,7 @@ function buildThinkingConfig(modelName) {
   return null;
 }
 
-async function requestGemini(prompt, responseSchema, settings) {
+async function requestGemini(prompt, responseSchema, settings, timeoutMs = GEMINI_TIMEOUT_MS) {
   const { apiKey, model } = settings;
   const useOwnKey = Boolean(apiKey);
   const modelName = useOwnKey ? model : CANVAS_GEMINI_MODEL;
@@ -714,11 +718,15 @@ async function requestGemini(prompt, responseSchema, settings) {
   if (useOwnKey) headers['x-goog-api-key'] = apiKey;
 
   const send = (config) =>
-    fetchGeminiJson(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: config }),
-    });
+    fetchGeminiJson(
+      url,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: config }),
+      },
+      timeoutMs
+    );
 
   let json;
   try {
@@ -762,14 +770,19 @@ function isTransientGeminiError(err) {
   return [500, 502, 503, 504].includes(err?.httpStatus);
 }
 
+// 応答なし（タイムアウト）。同じモデルでの再試行はせず、別モデルを1回試す
+function isTimeoutGeminiError(err) {
+  return err?.name === 'TimeoutError';
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // 一時的なエラーなら間隔を空けて最大2回まで再試行する
-async function requestGeminiWithRetry(prompt, responseSchema, settings) {
+async function requestGeminiWithRetry(prompt, responseSchema, settings, timeoutMs = GEMINI_TIMEOUT_MS) {
   const delays = [1500, 4000];
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await requestGemini(prompt, responseSchema, settings);
+      return await requestGemini(prompt, responseSchema, settings, timeoutMs);
     } catch (err) {
       if (!isTransientGeminiError(err) || attempt >= delays.length) throw err;
       await sleep(delays[attempt]);
@@ -791,19 +804,19 @@ function pickOverloadFallbackModel(models, currentModel) {
 // 自前キー利用時の復旧つきリクエスト
 // - 404（モデル廃止）：利用可能なモデルを選び直して保存し、再試行
 // - 503など（混雑）：再試行しても駄目なら、その回だけ別モデルで生成（設定は変えない）
-async function requestGeminiWithModelRecovery(prompt, responseSchema, settings) {
+async function requestGeminiWithModelRecovery(prompt, responseSchema, settings, timeoutMs = GEMINI_TIMEOUT_MS) {
   try {
-    const result = await requestGeminiWithRetry(prompt, responseSchema, settings);
+    const result = await requestGeminiWithRetry(prompt, responseSchema, settings, timeoutMs);
     return { result, model: settings.model, switchedFrom: null, temporary: false };
   } catch (err) {
     if (!settings.apiKey) throw err;
     if (err?.httpStatus === 404) {
       const next = await recoverModelSetting(settings);
       if (!next) throw err;
-      const result = await requestGeminiWithRetry(prompt, responseSchema, { ...settings, model: next });
+      const result = await requestGeminiWithRetry(prompt, responseSchema, { ...settings, model: next }, timeoutMs);
       return { result, model: next, switchedFrom: settings.model, temporary: false };
     }
-    if (isTransientGeminiError(err)) {
+    if (isTransientGeminiError(err) || isTimeoutGeminiError(err)) {
       let fallback = null;
       try {
         fallback = pickOverloadFallbackModel(await fetchAvailableModels(settings.apiKey), settings.model);
@@ -811,7 +824,7 @@ async function requestGeminiWithModelRecovery(prompt, responseSchema, settings) 
         // 一覧が取れなければ元のエラーを返す
       }
       if (!fallback) throw err;
-      const result = await requestGemini(prompt, responseSchema, { ...settings, model: fallback });
+      const result = await requestGemini(prompt, responseSchema, { ...settings, model: fallback }, timeoutMs);
       return { result, model: fallback, switchedFrom: settings.model, temporary: true };
     }
     throw err;
@@ -824,7 +837,7 @@ async function callGeminiWithFallback(prompt, responseSchema, fallbackFn) {
   const elapsed = () => `${((Date.now() - startedAt) / 1000).toFixed(1)}秒`;
   try {
     const { result, model, temporary } = await requestGeminiWithModelRecovery(prompt, responseSchema, settings);
-    const modelLabel = temporary ? `${model}（${settings.model}が混雑のため一時使用）` : model;
+    const modelLabel = temporary ? `${model}（${settings.model}が混雑・応答なしのため一時使用）` : model;
     setAiStatus({ state: 'ok', message: settings.apiKey ? `${modelLabel}・${elapsed()}` : 'Canvas' });
     return result;
   } catch (err) {
@@ -860,6 +873,9 @@ function AiSettingsPanel() {
     }
     setTesting(true);
     setTestResult(null);
+    // どの段階・どのモデルで止まったかをエラー表示に出す
+    let stage = 'モデル一覧の取得';
+    let stageModel = '';
     try {
       // 1. このキーで使えるモデル一覧を取得（キーの有効性確認も兼ねる）
       const models = await fetchAvailableModels(apiKey);
@@ -873,16 +889,19 @@ function AiSettingsPanel() {
       const settings = { apiKey, model, dialogueModel: dialogueModelInput };
       saveAiSettings(settings);
       setModelInput(model);
+      stage = 'テスト生成';
+      stageModel = model;
       const { result: res, model: usedModel, switchedFrom, temporary } = await requestGeminiWithModelRecovery(
         '接続確認です。message に「接続成功」とだけ入れたJSONを返してください。',
         { type: 'OBJECT', properties: { message: { type: 'STRING' } }, required: ['message'] },
-        settings
+        settings,
+        GEMINI_SHORT_TIMEOUT_MS
       );
       if (switchedFrom && !temporary) setModelInput(usedModel);
       const switchNote = !switchedFrom
         ? ''
         : temporary
-        ? `「${switchedFrom}」が混雑していたため、今回は「${usedModel}」で確認しました（設定は「${switchedFrom}」のまま）。`
+        ? `「${switchedFrom}」が混雑・応答なしのため、今回は「${usedModel}」で確認しました（設定は「${switchedFrom}」のまま）。`
         : `「${switchedFrom}」は応答しなかったため「${usedModel}」に切り替えました。`;
       setAiStatus({ state: 'ok', message: usedModel });
       // 会話劇用モデル（自動なら軽量モデルをここで決めて保存）
@@ -893,7 +912,8 @@ function AiSettingsPanel() {
         text: `${autoNote}${switchNote}保存して接続を確認しました（${usedModel}：${String(res?.message || 'OK').slice(0, 20)}）。${dialogueNote}`,
       });
     } catch (err) {
-      const msg = describeAiError(err);
+      const where = `${stage}${stageModel ? `・${stageModel}` : ''}`;
+      const msg = `${describeAiError(err)}（${where}）`;
       setAiStatus({ state: 'error', message: msg });
       setTestResult({ ok: false, text: `保存しましたが接続に失敗しました：${msg}` });
     } finally {
@@ -1413,18 +1433,18 @@ async function generateSceneDialogue(spec) {
   try {
     let res;
     try {
-      res = await requestGeminiWithRetry(prompt, schema, { ...settings, model });
+      res = await requestGeminiWithRetry(prompt, schema, { ...settings, model }, GEMINI_SHORT_TIMEOUT_MS);
     } catch (err) {
       if (!settings.apiKey) throw err;
       if (err?.httpStatus === 404) {
         // 会話劇用モデルが廃止された：自動選択をやり直して1回だけ再試行
         saveAiSettings({ dialogueModel: '' });
         model = (await resolveDialogueModel({ ...settings, dialogueModel: '' })) || settings.model;
-        res = await requestGemini(prompt, schema, { ...settings, model });
-      } else if (isTransientGeminiError(err) && model !== settings.model) {
-        // 混雑：メインモデルで1回だけ試す
+        res = await requestGemini(prompt, schema, { ...settings, model }, GEMINI_SHORT_TIMEOUT_MS);
+      } else if ((isTransientGeminiError(err) || isTimeoutGeminiError(err)) && model !== settings.model) {
+        // 混雑・応答なし：メインモデルで1回だけ試す
         model = settings.model;
-        res = await requestGemini(prompt, schema, { ...settings, model });
+        res = await requestGemini(prompt, schema, { ...settings, model }, GEMINI_SHORT_TIMEOUT_MS);
       } else {
         throw err;
       }
