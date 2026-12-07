@@ -528,7 +528,7 @@ const GEMINI_TIMEOUT_MS = 90000; // 夜の物語など長文の上限
 const GEMINI_LIST_TIMEOUT_MS = 20000; // モデル一覧の取得
 const GEMINI_SHORT_TIMEOUT_MS = 30000; // 接続テスト・会話劇など短い生成
 // 画面に表示する版。ブラウザが古い版を表示していないか確認するために使う
-const APP_BUILD = '2026-12-07 #13';
+const APP_BUILD = '2026-12-07 #15';
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
@@ -2380,13 +2380,15 @@ function generateSingleTavernCandidate(playerLevel, playerTraitsText = '') {
 
   const lv = Math.max(1, playerLevel + (Math.random() < 0.35 ? -1 : 0));
   const weights = roleMeta.weights;
+  // 主人公の成長（Lvあたり約1.5）に揃える。強すぎる仲間がパーティを一方的に有利にしないように
+  const statBase = CANDIDATE_STAT_BASE + lv * CANDIDATE_STAT_GROWTH;
   const attributes = {
-    str: Math.round((8 + lv * 2.2) * weights.str),
-    vit: Math.round((8 + lv * 2.2) * weights.vit),
-    agi: Math.round((8 + lv * 2.2) * weights.agi),
-    int: Math.round((8 + lv * 2.2) * weights.int),
-    mnd: Math.round((8 + lv * 2.2) * weights.mnd),
-    luk: Math.round((8 + lv * 2.2) * weights.luk),
+    str: Math.round(statBase * weights.str),
+    vit: Math.round(statBase * weights.vit),
+    agi: Math.round(statBase * weights.agi),
+    int: Math.round(statBase * weights.int),
+    mnd: Math.round(statBase * weights.mnd),
+    luk: Math.round(statBase * weights.luk),
   };
 
   const maxHp = 45 + attributes.vit * 4 + lv * 8;
@@ -2423,7 +2425,7 @@ function generateSingleTavernCandidate(playerLevel, playerTraitsText = '') {
     trust: 10 + Math.floor(Math.random() * 15),
     level: lv,
     exp: 0,
-    nextLevelExp: lv * 100,
+    nextLevelExp: expToNextLevel(lv),
     attributes,
     resources: {
       hp: { current: maxHp, max: maxHp },
@@ -2518,8 +2520,6 @@ function createInitialTownNpcs() {
 // キャラクター固有の「人生の目的」に紐づく特命ミッション生成（主人公Lvに応じてギリギリクリアできる難易度に設定）
 function buildPersonalMissionForNpc(npc, saveData) {
   const lv = saveData.status.level;
-  const partySize = (saveData.party || []).length;
-  const tunedEnemyLevel = Math.max(1, lv + 1 + Math.floor(partySize * 0.5));
   const goalText = npc.freeText?.lifeGoal || '自身の悲願を果たすこと';
   const shortGoal = goalText.replace(/こと$/, '').slice(0, 24);
 
@@ -2584,8 +2584,9 @@ function buildPersonalMissionForNpc(npc, saveData) {
     }
   }
 
-  const rewardYen = Math.round((8500 + lv * 2400) * 1.25);
-  const rewardExp = Math.round((75 + lv * 20) * 1.25);
+  // 特命はそのギルドのランクの「難」相当（ギリギリ難度）
+  const personalEnemyLevel = missionEnemyLevel(saveData.guilds?.[guildId]?.rankIndex || 0, 'hard');
+  const { rewardYen, rewardExp } = missionRewards(personalEnemyLevel, 'hard');
 
   return {
     id: `personal_ms_${npc.id}`,
@@ -2600,7 +2601,7 @@ function buildPersonalMissionForNpc(npc, saveData) {
     nights: 0,
     enemyName: bossName,
     archetype,
-    enemyLevel: tunedEnemyLevel,
+    enemyLevel: personalEnemyLevel,
     isTightDifficulty: true,
     rewardYen,
     rewardExp,
@@ -2680,6 +2681,242 @@ function generateWorldEvent(scale, day) {
   return { ...pickRandom(minors), startedDay: day };
 }
 
+// ============================================================================
+// ギルドランクによる難易度（依頼の強さはプレイヤーのレベルではなくランクで決まる）
+// 文字ランク（G→F→…→SS）ごとに推奨レベル帯を持ち、文字の昇格はランクアップミッションで行う。
+// 数字の昇格（G3→G2→G1）は貢献度で自動。難易度は「推奨4人パーティ」を基準にする
+// ============================================================================
+const RANK_TIERS = [
+  { letter: 'G', lo: 1, hi: 5 },
+  { letter: 'F', lo: 6, hi: 11 },
+  { letter: 'E', lo: 12, hi: 17 },
+  { letter: 'D', lo: 18, hi: 23 },
+  { letter: 'C', lo: 24, hi: 29 },
+  { letter: 'B', lo: 30, hi: 35 },
+  { letter: 'A', lo: 36, hi: 41 },
+  { letter: 'S', lo: 42, hi: 47 },
+  { letter: 'SS', lo: 48, hi: 53 },
+];
+const RECOMMENDED_PARTY_SIZE = 4;
+const CONTRIB_PER_RANK = 100; // 1段階上がるのに必要な貢献度
+
+function rankTierIndex(rankIndex) {
+  return Math.min(RANK_TIERS.length - 1, Math.floor((rankIndex || 0) / 3));
+}
+
+// 0=「3」, 1=「2」, 2=「1」（G3/G2/G1 の数字部分）
+function rankSubIndex(rankIndex) {
+  return (rankIndex || 0) % 3;
+}
+
+// 次の昇格が文字の変わる昇格（ランクアップミッションが必要）か
+function isTierPromotion(rankIndex) {
+  return rankSubIndex(rankIndex) === 2 && rankIndex < RANK_LABELS.length - 1;
+}
+
+// そのランクの「標準」難易度の推奨レベル：帯の下限・中央・上限を G3/G2/G1 に割り当てる
+function rankRecommendedLevel(rankIndex) {
+  const t = RANK_TIERS[rankTierIndex(rankIndex)];
+  return t.lo + Math.round((rankSubIndex(rankIndex) * (t.hi - t.lo)) / 2);
+}
+
+const DIFFICULTY_META = {
+  easy: {
+    label: '易',
+    rewardMult: 0.7,
+    contrib: 15,
+    badge: 'bg-emerald-950 border-emerald-400/50 text-emerald-200',
+  },
+  normal: {
+    label: '標準',
+    rewardMult: 1.0,
+    contrib: 25,
+    badge: 'bg-sky-950 border-sky-400/50 text-sky-200',
+  },
+  hard: {
+    label: '難',
+    rewardMult: 1.5,
+    contrib: 40,
+    badge: 'bg-rose-950 border-rose-400/50 text-rose-200',
+  },
+  rankup: {
+    label: '昇格試験',
+    rewardMult: 1.8,
+    contrib: 0,
+    badge: 'bg-amber-950 border-amber-400/70 text-amber-200',
+  },
+};
+
+// 難易度による敵レベルの上下は推奨レベルに比例させる（低レベルで差が付きすぎないように）
+const DIFFICULTY_LEVEL_RATIO = { easy: -0.07, normal: 0, hard: 0.12, rankup: 0.05 };
+// 難易度による敵の攻撃力の倍率
+const DIFFICULTY_POWER_MULT = { easy: 1.0, normal: 1.0, hard: 1.3, rankup: 1.1 };
+
+function missionEnemyLevel(rankIndex, difficulty) {
+  const ratio = DIFFICULTY_LEVEL_RATIO[difficulty] || 0;
+  // 昇格試験は帯の上限レベルが基準
+  const base = difficulty === 'rankup' ? RANK_TIERS[rankTierIndex(rankIndex)].hi : rankRecommendedLevel(rankIndex);
+  if (ratio === 0) return Math.max(1, base);
+  const shift = Math.max(1, Math.round(Math.abs(base * ratio)));
+  return Math.max(1, base + (ratio > 0 ? shift : -shift));
+}
+
+function missionRewards(enemyLevel, difficulty, worldMult = 1.0) {
+  const d = DIFFICULTY_META[difficulty] || DIFFICULTY_META.normal;
+  return {
+    rewardYen: Math.round((5000 + enemyLevel * 1800) * d.rewardMult * worldMult),
+    rewardExp: Math.round((40 + enemyLevel * 20) * d.rewardMult),
+    rewardContrib: d.contrib,
+  };
+}
+
+// 次のレベルまでの経験値：緩やかに伸ばし、Lv50前後まで届くようにする
+function expToNextLevel(level) {
+  return 100 + 50 * (Math.max(1, level) - 1);
+}
+
+// 依頼テンプレートにランク・難易度に応じた敵レベルと報酬を当てはめる
+function applyMissionDifficulty(bp, saveData, worldMult = 1.0) {
+  const rankIndex = saveData.guilds?.[bp.guildId]?.rankIndex || 0;
+  const enemyLevel = missionEnemyLevel(rankIndex, bp.difficulty);
+  return { ...bp, enemyLevel, ...missionRewards(enemyLevel, bp.difficulty, worldMult) };
+}
+
+// ============================================================================
+// 行程のダイス判定：2D6＋判定役の能力補正 を、依頼の強さから決まる目標値と比べる
+// 差で5段階に分け、パーティに効果（バフ・デバフ）が付く
+// ============================================================================
+function stepDifficultyClass(enemyLevel) {
+  // 推奨レベルの冒険者の能力値（約12＋1.6×Lv）の補正に、2D6の期待値を足した値
+  return 7 + Math.floor((12 + 1.6 * (enemyLevel || 1)) / 4);
+}
+
+const DICE_TIER_META = {
+  great: { label: '大成功', color: 'text-amber-300' },
+  success: { label: '成功', color: 'text-emerald-300' },
+  normal: { label: '通常', color: 'text-slate-200' },
+  fail: { label: '失敗', color: 'text-orange-300' },
+  disaster: { label: '大失敗', color: 'text-rose-300' },
+};
+
+const DICE_EFFECT_META = {
+  firstStrike: { label: '先手必勝', desc: '次の戦闘の1ターン目、敵は動けない', scope: 'nextBattle', kind: 'buff' },
+  terrain: { label: '地の利', desc: '次の戦闘で味方の回避+10%', scope: 'nextBattle', kind: 'buff' },
+  inspiration: { label: '閃き', desc: '次の戦闘で判定役のスキル1回が消費0', scope: 'nextBattle', kind: 'buff' },
+  shaken: { label: '動揺', desc: 'この戦闘で味方の攻撃-10%・1ターン目は敵に先制される', scope: 'nextBattle', kind: 'debuff' },
+  fatigue: { label: '疲弊', desc: 'この依頼の間、スキルの消費+2', scope: 'mission', kind: 'debuff' },
+};
+const TRAP_HP_RATIO = 0.1; // 大失敗の罠で失うHP（最大HPに対する割合）
+
+// ダイスの結果を判定する。isFinal＝最後の行程（ボス戦は必ず起きる）
+function judgeStepDice({ die1, die2, bonus, dc, isFinal, rollerId }) {
+  const margin = die1 + die2 + bonus - dc;
+  let tier;
+  if (die1 === 6 && die2 === 6) tier = 'great';
+  else if (die1 === 1 && die2 === 1) tier = 'disaster';
+  else if (margin >= 5) tier = 'great';
+  else if (margin >= 2) tier = 'success';
+  else if (margin >= -1) tier = 'normal';
+  else if (margin >= -4) tier = 'fail';
+  else tier = 'disaster';
+
+  const effects = [];
+  if (tier === 'great') effects.push({ id: 'firstStrike' });
+  if (tier === 'success') effects.push({ id: 'terrain' });
+  if (tier === 'fail') effects.push({ id: 'shaken' });
+  if (tier === 'disaster') effects.push({ id: 'fatigue' });
+  if (die1 === 6 && die2 === 6) effects.push({ id: 'inspiration', unitId: rollerId });
+
+  let outcomeType;
+  if (isFinal) outcomeType = 'combat_boss';
+  else if (tier === 'great') outcomeType = 'treasure';
+  else if (tier === 'success') outcomeType = 'smooth';
+  else if (tier === 'normal') outcomeType = 'combat';
+  else outcomeType = 'ambush';
+
+  return {
+    tier,
+    margin,
+    critical: die1 === 6 && die2 === 6,
+    fumble: die1 === 1 && die2 === 1,
+    effects,
+    trap: tier === 'disaster',
+    outcomeType,
+    needsCombat: outcomeType === 'combat' || outcomeType === 'combat_boss' || outcomeType === 'ambush',
+  };
+}
+
+// ランクアップミッション（昇格試験）の標的：ギルドごとに固定
+const RANKUP_EXAMINERS = {
+  subjugation: { enemyName: '試練の番人・鋼牙の大魔猪', archetype: 'brute', relatedPerson: '討伐ギルドの試験官' },
+  exploration: { enemyName: '封印区画の古代魔導守護兵', archetype: 'caster', relatedPerson: '調査ギルドの記録官' },
+  commerce: { enemyName: '隊商狩りの傭兵団長', archetype: 'agile', relatedPerson: '流通ギルドの検分役' },
+  mediation: { enemyName: '影の審問官', archetype: 'balanced', relatedPerson: '調停ギルドの立会人' },
+};
+
+// 昇格試験に失敗：貢献度を失い、貯め直せば再挑戦できる（最短でも翌日以降）。説明文を返す
+function applyRankUpFailure(nextSave, mission) {
+  if (!mission?.isRankUp) return [];
+  const gState = nextSave.guilds?.[mission.guildId];
+  if (!gState) return [];
+  gState.contribution = 0;
+  gState.rankUpReady = false;
+  gState.rankUpAvailableDay = (nextSave.worldState?.day || 1) + 1;
+  return ['昇格試験に失敗し、貢献度を失いました（貯め直せば翌日以降に再挑戦できます）'];
+}
+
+function buildRankUpMission(saveData, guildId) {
+  const g = GUILD_META[guildId] || GUILD_META.subjugation;
+  const rankIndex = saveData.guilds?.[guildId]?.rankIndex || 0;
+  const nextLabel = RANK_LABELS[Math.min(RANK_LABELS.length - 1, rankIndex + 1)];
+  const ex = RANKUP_EXAMINERS[guildId] || RANKUP_EXAMINERS.subjugation;
+  const enemyLevel = missionEnemyLevel(rankIndex, 'rankup');
+  return {
+    id: `rankup_${guildId}_${rankIndex}`,
+    guildId,
+    difficulty: 'rankup',
+    isRankUp: true,
+    isTightDifficulty: true,
+    clientName: g.master.name,
+    purpose: `${g.name}の階梯「${nextLabel}」への昇格を懸けた試験。帯の最上位に並ぶ実力を示す`,
+    clearCondition: `全3行程を踏破し、「${ex.enemyName}」を撃破する（失敗すると貢献度を失う）`,
+    battles: 3,
+    nights: 0,
+    enemyName: ex.enemyName,
+    archetype: ex.archetype,
+    enemyLevel,
+    ...missionRewards(enemyLevel, 'rankup'),
+    title: `【昇格試験】${g.short}ギルド「${nextLabel}」への挑戦`,
+    description: `${g.master.name}が自ら課す昇格試験。通常の依頼より手強い試練が待ち受ける。`,
+    steps: [
+      {
+        stepNumber: 1,
+        name: '第1行程：試験区域への進入',
+        desc: '試験官の監視のもと、罠と見張りが配された試験区域を進む。',
+        checkStat: 'agi',
+        relatedPerson: ex.relatedPerson,
+        isFinalBossStep: false,
+      },
+      {
+        stepNumber: 2,
+        name: '第2行程：課題の突破',
+        desc: 'ギルドが用意した難関を、仲間との連携で切り抜ける。',
+        checkStat: 'int',
+        relatedPerson: ex.relatedPerson,
+        isFinalBossStep: false,
+      },
+      {
+        stepNumber: 3,
+        name: `第3行程：${ex.enemyName}との決戦`,
+        desc: '昇格の可否を決める最後の相手と対峙する。',
+        checkStat: 'str',
+        relatedPerson: ex.enemyName,
+        isFinalBossStep: true,
+      },
+    ],
+  };
+}
+
 function buildMissionBlueprints(saveData) {
   const lv = saveData.status.level;
   const minor = saveData.worldEvents?.current?.minor || { title: '街道の警戒強化' };
@@ -2688,6 +2925,7 @@ function buildMissionBlueprints(saveData) {
 
   const blueprints = [
     {
+      difficulty: 'normal',
       guildId: 'subjugation',
       clientName: '街道守備隊・副官ガレン',
       purpose: '北街道の通行を脅かす灰狼の群れを掃討し、交易路の安全を取り戻す',
@@ -2722,6 +2960,7 @@ function buildMissionBlueprints(saveData) {
       ],
     },
     {
+      difficulty: 'hard',
       guildId: 'subjugation',
       clientName: '鉱山組合親方・ドラン',
       purpose: '閉鎖された旧鉄鉱山の奥底に巣食う岩肌の大トカゲを駆除する',
@@ -2764,6 +3003,7 @@ function buildMissionBlueprints(saveData) {
       ],
     },
     {
+      difficulty: 'normal',
       guildId: 'exploration',
       clientName: '王立古文書館・書記官ミレーユ',
       purpose: '旧王都地下水路の奥で観測された魔導反応の正体を解明する',
@@ -2798,6 +3038,7 @@ function buildMissionBlueprints(saveData) {
       ],
     },
     {
+      difficulty: 'hard',
       guildId: 'exploration',
       clientName: '辺境測量士・オーウェン',
       purpose: '霧の渓谷に現れた古代神殿跡の内部構造を測量し遺物を持ち帰る',
@@ -2840,6 +3081,7 @@ function buildMissionBlueprints(saveData) {
       ],
     },
     {
+      difficulty: 'normal',
       guildId: 'commerce',
       clientName: '修道院薬草園長・シスターアンナ',
       purpose: '城塞都市の施療院へ届ける希少薬草と香辛料の輸送馬車を護衛する',
@@ -2874,6 +3116,7 @@ function buildMissionBlueprints(saveData) {
       ],
     },
     {
+      difficulty: 'hard',
       guildId: 'commerce',
       clientName: '豪商マルコ・ヴェネツィア',
       purpose: '関税の抜け道を通る緊急物資キャラバンを護衛し期日内に納品する',
@@ -2916,6 +3159,7 @@ function buildMissionBlueprints(saveData) {
       ],
     },
     {
+      difficulty: 'normal',
       guildId: 'mediation',
       clientName: '匿名依頼人（封蝋の使者）',
       purpose: '対立する二大貴族間の停戦密書を運び、取引を妨害する暗殺者を排除する',
@@ -2950,6 +3194,7 @@ function buildMissionBlueprints(saveData) {
       ],
     },
     {
+      difficulty: 'hard',
       guildId: 'mediation',
       clientName: '城塞都市・治安判事代理',
       purpose: '偽造通行手形を流通させる裏組織の拠点を突き止め首謀者を制圧する',
@@ -2991,12 +3236,85 @@ function buildMissionBlueprints(saveData) {
         },
       ],
     },
+    // ---- 易：各ギルド1件（2行程） ----
+    {
+      difficulty: 'easy',
+      guildId: 'subjugation',
+      clientName: '農村の村長・ハンス',
+      purpose: '畑を荒らす大角ウサギの群れを追い払い、収穫前の作物を守る',
+      clearCondition: '全2行程を踏破し、「大角ウサギの群れの主」を撃破する',
+      battles: 2,
+      nights: 0,
+      enemyName: '大角ウサギの群れの主',
+      archetype: 'agile',
+      title: '郊外農村の害獣追い払い',
+      description: `${minor.title}で人手が足りない農村からの、駆け出しにも向いた小さな依頼。`,
+      steps: [
+        { stepNumber: 1, name: '第1行程：畑の見回りと足跡の確認', desc: '荒らされた畝を調べ、群れの通り道を見つける。', checkStat: 'agi', relatedPerson: '村の見張り番', isFinalBossStep: false },
+        { stepNumber: 2, name: '第2行程：大角ウサギの群れの主との対決', desc: '群れを率いる大物を退け、畑を守り抜く。', checkStat: 'str', relatedPerson: '大角ウサギの群れの主', isFinalBossStep: true },
+      ],
+    },
+    {
+      difficulty: 'easy',
+      guildId: 'exploration',
+      clientName: '王立古文書館の見習い司書・ミナ',
+      purpose: '郊外の小さな祠に残る碑文を写し取り、古文書館へ届ける',
+      clearCondition: '全2行程を踏破し、「祠に棲みついた石像の番犬」を撃破する',
+      battles: 2,
+      nights: 0,
+      enemyName: '祠に棲みついた石像の番犬',
+      archetype: 'brute',
+      title: '郊外の祠の碑文写し取り',
+      description: '危険の少ない小さな遺跡調査。古文書館の見習いが同行者を探している。',
+      steps: [
+        { stepNumber: 1, name: '第1行程：祠までの林道の踏破', desc: '苔むした林道を抜け、目印の石柱を探す。', checkStat: 'int', relatedPerson: '見習い司書ミナ', isFinalBossStep: false },
+        { stepNumber: 2, name: '第2行程：祠に棲みついた石像の番犬との対決', desc: '動き出した石像を鎮め、碑文を写し取る。', checkStat: 'vit', relatedPerson: '祠に棲みついた石像の番犬', isFinalBossStep: true },
+      ],
+    },
+    {
+      difficulty: 'easy',
+      guildId: 'commerce',
+      clientName: '市場の薬草売り・ベルタ',
+      purpose: '近隣の丘で薬草を摘む間、採取人を野良の魔物から守る',
+      clearCondition: '全2行程を踏破し、「丘の毒蛇使いの小鬼」を撃破する',
+      battles: 2,
+      nights: 0,
+      enemyName: '丘の毒蛇使いの小鬼',
+      archetype: 'caster',
+      title: '丘陵での薬草採取の護衛',
+      description: '市場の薬草売りからの手軽な護衛依頼。日帰りで済む。',
+      steps: [
+        { stepNumber: 1, name: '第1行程：採取場所までの護送', desc: '採取人を連れて丘の群生地へ向かう。', checkStat: 'mnd', relatedPerson: '薬草売りベルタ', isFinalBossStep: false },
+        { stepNumber: 2, name: '第2行程：丘の毒蛇使いの小鬼との対決', desc: '採取を邪魔する小鬼を追い払う。', checkStat: 'agi', relatedPerson: '丘の毒蛇使いの小鬼', isFinalBossStep: true },
+      ],
+    },
+    {
+      difficulty: 'easy',
+      guildId: 'mediation',
+      clientName: '下町の宿屋の女将・ローザ',
+      purpose: '宿の常連客どうしの賭け事の揉め事を、穏便に収める',
+      clearCondition: '全2行程を踏破し、「賭場崩れのごろつき頭」を撃破する',
+      battles: 2,
+      nights: 0,
+      enemyName: '賭場崩れのごろつき頭',
+      archetype: 'balanced',
+      title: '下町宿の揉め事の仲裁',
+      description: '調停ギルドの入門的な依頼。口と腕の両方が試される。',
+      steps: [
+        { stepNumber: 1, name: '第1行程：双方への聞き込み', desc: '揉め事の言い分を聞き、落とし所を探る。', checkStat: 'mnd', relatedPerson: '女将ローザ', isFinalBossStep: false },
+        { stepNumber: 2, name: '第2行程：賭場崩れのごろつき頭との対決', desc: '話の通じない相手を力で黙らせる。', checkStat: 'str', relatedPerson: '賭場崩れのごろつき頭', isFinalBossStep: true },
+      ],
+    },
   ];
 
-  return blueprints.map((bp, idx) => ({
-    id: `ms_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
-    ...bp,
-  }));
+  // ランクと難易度で敵レベル・報酬を決め、ギルドごとに 易→標準→難 の順に並べる
+  const order = { easy: 0, normal: 1, hard: 2 };
+  return blueprints
+    .map((bp, idx) => ({
+      id: `ms_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+      ...applyMissionDifficulty(bp, saveData, mult),
+    }))
+    .sort((x, y) => order[x.difficulty] - order[y.difficulty]);
 }
 
 // ============================================================================
@@ -3098,7 +3416,35 @@ function sanitizeSaveData(raw) {
       },
     }));
   }
-  if (!Array.isArray(cloned.boardMissions) || cloned.boardMissions.length < 8) {
+  // ギルドランク制への移行：1段階あたりの必要貢献度を一律にし、文字昇格の手前なら昇格試験の挑戦権を与える
+  Object.values(cloned.guilds || {}).forEach((g) => {
+    g.nextContrib = CONTRIB_PER_RANK;
+    if (g.contribution >= CONTRIB_PER_RANK) {
+      if (isTierPromotion(g.rankIndex)) {
+        g.contribution = CONTRIB_PER_RANK;
+        g.rankUpReady = true;
+      } else {
+        g.contribution = CONTRIB_PER_RANK - 1;
+      }
+    }
+  });
+  // 経験値の必要量を新しい曲線に合わせる
+  if (cloned.status) {
+    cloned.status.nextLevelExp = expToNextLevel(cloned.status.level);
+    cloned.status.exp = Math.min(cloned.status.exp || 0, cloned.status.nextLevelExp - 1);
+  }
+  ['party', 'tavernCandidates'].forEach((key) => {
+    (cloned[key] || []).forEach((m) => {
+      m.nextLevelExp = expToNextLevel(m.level || 1);
+      m.exp = Math.min(m.exp || 0, m.nextLevelExp - 1);
+    });
+  });
+  // 掲示板：難易度のない古い依頼は作り直す（ギルドごとに 易・標準・難 の3件）
+  if (
+    !Array.isArray(cloned.boardMissions) ||
+    cloned.boardMissions.length < 12 ||
+    cloned.boardMissions.some((m) => !m.difficulty)
+  ) {
     cloned.boardMissions = buildMissionBlueprints(cloned);
   }
   return cloned;
@@ -3177,6 +3523,10 @@ function weaponStats(weaponType, power) {
   }
   return stats;
 }
+
+// 酒場の候補の能力値＝（基礎＋Lv×伸び）×役割の傾向
+const CANDIDATE_STAT_BASE = 9.5;
+const CANDIDATE_STAT_GROWTH = 1.5;
 
 const STARTER_WEAPON_NAMES = { physical: 'ギルド支給の鉄剣', magic: 'ギルド支給の樫の杖' };
 
@@ -3299,12 +3649,27 @@ const ENEMY_ARCHETYPE_META = {
 };
 
 // 敵の攻撃力＝筋力（知力）×係数、敵の守り＝耐久（精神）×係数
-const ENEMY_POWER_FACTOR = 1.15;
+const ENEMY_POWER_FACTOR = 1.8;
 
 // 戦闘AIの資源温存：後に控える依頼1件につき、最大値のこの割合のSP/MPを残す。ボス戦では少し緩める
 const RESERVE_PER_MISSION = { balanced: 0.3, conserve: 0.4 };
 const RESERVE_BOSS_MULT = 0.85;
+
+// 人数で緩くならないよう、敵は推奨4人パーティ基準で作る
+// 1ターンの行動回数 [通常戦, ボス戦]、全体攻撃を使う確率、全体攻撃の威力
+const ENEMY_ACTIONS = { easy: [1, 1], normal: [1, 2], hard: [2, 2], rankup: [2, 2] };
+const ENEMY_AOE_RATE = { easy: 0.1, normal: 0.15, hard: 0.2, rankup: 0.25 };
+const ENEMY_AOE_BOSS_BONUS = 0.1;
+const AOE_DAMAGE_MULT = 0.7;
+// 敵HP（1人相手の値）と、仲間1人あたりの上乗せ割合（1.0＝人数に比例。戦闘の長さが人数で変わらないようにし、
+// パーティの強みは生存力（HPの合計・回復・かばう）で出す）
+const ENEMY_HP_BASE = 60;
+const ENEMY_HP_GROWTH = 27;
+const ENEMY_HP_PARTY_SCALE = 1.0;
 const ENEMY_DEF_FACTOR = 0.35;
+// 敵の能力値＝基礎＋Lv×伸び。推奨レベルの冒険者（装備込み）の伸びに合わせる
+const ENEMY_STAT_BASE = 9;
+const ENEMY_STAT_GROWTH = 2.5;
 
 // 依頼書に出す標的のタイプと弱点のヒント
 function EnemyHint({ mission }) {
@@ -3324,7 +3689,7 @@ function EnemyHint({ mission }) {
 
 function buildEnemyAttributes(level, archetype) {
   const meta = ENEMY_ARCHETYPE_META[archetype] || ENEMY_ARCHETYPE_META.balanced;
-  const base = 8.5 + level * 2.4;
+  const base = ENEMY_STAT_BASE + level * ENEMY_STAT_GROWTH;
   const attr = {};
   Object.keys(STAT_META).forEach((k) => {
     attr[k] = Math.max(1, Math.round(base * (meta.weights[k] || 1)));
@@ -3694,11 +4059,30 @@ function simulatePartyCombat(saveData, enemySpec, isBoss = false) {
   const eLv = enemySpec.level || 1;
   const bossMult = isBoss ? 1.45 : 1.0;
   const tightMult = enemySpec.isTightDifficulty ? 1.24 : 1.0;
-  const eMaxHp = Math.round((58 + eLv * 24 + (allies.length - 1) * (18 + eLv * 8)) * bossMult * tightMult);
+  // 敵のHPは実際の人数ではなく推奨人数（4人）で決まる：少人数ほど厳しくなる
+  // 敵HP：1人分のHP×（1＋人数補正×(人数−1)）。人数が増えても比例しては増えない（多いほど有利だが楽勝にはならない）
+  const eMaxHp = Math.round(
+    (ENEMY_HP_BASE + eLv * ENEMY_HP_GROWTH) * (1 + ENEMY_HP_PARTY_SCALE * (allies.length - 1)) * bossMult * tightMult
+  );
+  const difficulty = DIFFICULTY_META[enemySpec.difficulty] ? enemySpec.difficulty : 'normal';
+  // ダイスの結果による効果（先手必勝・地の利・動揺・疲弊・閃き）
+  const fxList = enemySpec.effects || [];
+  const fxIds = new Set(fxList.map((e) => e.id));
+  const fx = {
+    enemySkipFirstTurn: fxIds.has('firstStrike'),
+    allySkipFirstTurn: fxIds.has('shaken'),
+    allyAttackMult: fxIds.has('shaken') ? 0.9 : 1,
+    evadeBonus: fxIds.has('terrain') ? 0.1 : 0,
+    skillCostPlus: fxIds.has('fatigue') ? 2 : 0,
+    freeSkillUnitId: fxList.find((e) => e.id === 'inspiration')?.unitId || null,
+  };
   // 敵も6つの能力値を持つ：物理攻撃は筋力、魔法攻撃は知力。耐久で物理を、精神で魔法を軽減する
   const archMeta = ENEMY_ARCHETYPE_META[enemySpec.archetype] || ENEMY_ARCHETYPE_META.balanced;
   const eAttr = buildEnemyAttributes(eLv, enemySpec.archetype);
-  const ePowerMult = (isBoss ? 1.22 : 1.0) * (enemySpec.isTightDifficulty ? 1.15 : 1.0);
+  const ePowerMult =
+    (isBoss ? 1.22 : 1.0) *
+    (enemySpec.isTightDifficulty ? 1.15 : 1.0) *
+    (DIFFICULTY_POWER_MULT[enemySpec.difficulty] || 1.0);
   const eDefMult = enemySpec.isTightDifficulty ? 1.12 : 1.0;
   const enemy = {
     name: enemySpec.name,
@@ -3714,6 +4098,18 @@ function simulatePartyCombat(saveData, enemySpec, isBoss = false) {
     agi: eAttr.agi,
     physDef: Math.round(eAttr.vit * ENEMY_DEF_FACTOR * eDefMult),
     magDef: Math.round(eAttr.mnd * ENEMY_DEF_FACTOR * eDefMult),
+    // 2人以下の相手には行動回数を1減らす（最低1回）
+    actions: Math.max(1, ENEMY_ACTIONS[difficulty][isBoss ? 1 : 0] - (allies.length <= 2 ? 1 : 0)),
+    aoeRate: ENEMY_AOE_RATE[difficulty] + (isBoss ? ENEMY_AOE_BOSS_BONUS : 0),
+  };
+  // スキルの実際の消費（疲弊で+2、閃きなら判定役の1回目は0）
+  const skillCostFor = (unit, sk) =>
+    fx.freeSkillUnitId && fx.freeSkillUnitId === unit.id && !unit.freeSkillUsed ? 0 : sk.cost + fx.skillCostPlus;
+  const paySkill = (unit, sk) => {
+    const cost = skillCostFor(unit, sk);
+    if (cost === 0 && fx.freeSkillUnitId === unit.id) unit.freeSkillUsed = true;
+    if (sk.resourceType === 'mp') unit.mp -= cost;
+    else unit.sp -= cost;
   };
 
   const logs = [];
@@ -3783,8 +4179,12 @@ function simulatePartyCombat(saveData, enemySpec, isBoss = false) {
       }
     }
 
-    // 味方ターン
-    for (const unit of aliveAllies) {
+    // 味方ターン（動揺していると1ターン目は敵に先制され、動けない）
+    const alliesStunned = turn === 1 && fx.allySkipFirstTurn;
+    if (alliesStunned) {
+      pushChat({ type: 'narration', text: '動揺したパーティは敵に先手を取られた！' });
+    }
+    for (const unit of alliesStunned ? [] : aliveAllies) {
       if (enemy.hp <= 0) break;
 
       const fMeta = FORMATION_META[unit.formation] || FORMATION_META.middle;
@@ -3793,9 +4193,12 @@ function simulatePartyCombat(saveData, enemySpec, isBoss = false) {
         .sort((a, b) => a.hp / a.maxHp - b.hp / b.maxHp)[0];
 
       const healSkill = unit.skills.find((s) => s.category === 'support' && s.healAmount);
-      if (injuredAlly && healSkill && (healSkill.resourceType === 'mp' ? unit.mp >= healSkill.cost : unit.sp >= healSkill.cost)) {
-        if (healSkill.resourceType === 'mp') unit.mp -= healSkill.cost;
-        else unit.sp -= healSkill.cost;
+      if (
+        injuredAlly &&
+        healSkill &&
+        (healSkill.resourceType === 'mp' ? unit.mp : unit.sp) >= skillCostFor(unit, healSkill)
+      ) {
+        paySkill(unit, healSkill);
         const healVal = healSkill.healAmount + Math.round(unit.attr.mnd * 0.8);
         injuredAlly.hp = Math.min(injuredAlly.maxHp, injuredAlly.hp + healVal);
         logs.push(`T${turn}：${unit.name}は《${healSkill.name}》を唱え、${injuredAlly.name}のHPを ${healVal} 回復！`);
@@ -3833,7 +4236,8 @@ function simulatePartyCombat(saveData, enemySpec, isBoss = false) {
         for (const sk of atkSkills) {
           const resKey = sk.resourceType === 'mp' ? 'mp' : 'sp';
           const maxRes = resKey === 'mp' ? unit.maxMp : unit.maxSp;
-          if (unit[resKey] >= sk.cost && unit[resKey] - sk.cost >= maxRes * reserveFrac) {
+          const cost = skillCostFor(unit, sk);
+          if (unit[resKey] >= cost && unit[resKey] - cost >= maxRes * reserveFrac) {
             chosenSkill = sk;
             break;
           }
@@ -3844,15 +4248,13 @@ function simulatePartyCombat(saveData, enemySpec, isBoss = false) {
       let actionLabel = '通常攻撃';
       let chatActionTitle = `${unit.name}の攻撃！`;
       let isMagic = false;
-      const powerMult = unit.isPlayer ? condPowerMult : 1;
+      const powerMult = (unit.isPlayer ? condPowerMult : 1) * fx.allyAttackMult;
 
       if (chosenSkill) {
-        if (chosenSkill.resourceType === 'mp') {
-          unit.mp -= chosenSkill.cost;
-          if (unit.isPlayer) tracker.magicSkillsUsed = (tracker.magicSkillsUsed || 0) + 1;
-        } else {
-          unit.sp -= chosenSkill.cost;
-          if (unit.isPlayer) tracker.physicalSkillsUsed = (tracker.physicalSkillsUsed || 0) + 1;
+        paySkill(unit, chosenSkill);
+        if (unit.isPlayer) {
+          if (chosenSkill.resourceType === 'mp') tracker.magicSkillsUsed = (tracker.magicSkillsUsed || 0) + 1;
+          else tracker.physicalSkillsUsed = (tracker.physicalSkillsUsed || 0) + 1;
         }
         isMagic = getSkillType(chosenSkill) === 'magic';
         // 物理は筋力、魔法は知力。相手の耐久（物理）・精神（魔法）で軽減
@@ -3970,11 +4372,42 @@ function simulatePartyCombat(saveData, enemySpec, isBoss = false) {
       break;
     }
 
-    // 敵ターン
+    // 敵ターン：難易度とボスかどうかで1〜3回行動し、全体攻撃も使う（推奨4人基準）
+    const enemySkips = turn === 1 && fx.enemySkipFirstTurn;
+    if (enemySkips) {
+      pushChat({ type: 'narration', text: `先手必勝！ ${enemy.name}は不意を突かれて動けない！` });
+    }
+    for (let act = 0; act < (enemySkips ? 0 : enemy.actions); act += 1) {
     const currentAlive = allies.filter((a) => a.hp > 0);
-    if (currentAlive.length === 0) {
-      outcome = 'defeat';
-      break;
+    if (currentAlive.length === 0) break;
+
+    if (currentAlive.length > 1 && Math.random() < enemy.aoeRate) {
+      const useMagAoe = Math.random() < enemy.magicRate;
+      pushChat({ type: 'narration', text: `${enemy.name}の全体${useMagAoe ? '魔導' : ''}攻撃！` });
+      pushChat({
+        type: 'enemy_speech',
+        speaker: enemy.name,
+        text: buildEnemyDialogue(enemy, useMagAoe, lastUsedDialogueMap),
+      });
+      for (const u of currentAlive) {
+        const aoeEvade = clamp(0.04 + (u.attr.agi - enemy.agi) * 0.008 + fx.evadeBonus, 0.02, 0.35);
+        if (Math.random() < aoeEvade) {
+          pushChat({ type: 'damage', variant: 'evade', text: `${u.name}は回避！` });
+          continue;
+        }
+        const rawAoe = useMagAoe ? enemy.mag : enemy.atk;
+        const mitAoe = useMagAoe ? u.attr.mnd * 0.55 : u.attr.vit * 0.6;
+        const dmgAoe = Math.max(1, Math.round((rawAoe * (0.9 + Math.random() * 0.25) - mitAoe) * AOE_DAMAGE_MULT));
+        u.hp = Math.max(0, u.hp - dmgAoe);
+        if (u.isPlayer) tracker.damageTaken = (tracker.damageTaken || 0) + dmgAoe;
+        pushChat({
+          type: 'damage',
+          variant: 'enemy_hit',
+          text: `${u.name}に${dmgAoe}のダメージ！（残HP ${u.hp}/${u.maxHp}）`,
+        });
+      }
+      logs.push(`T${turn}：${enemy.name}の全体攻撃！`);
+      continue;
     }
 
     const totalHate = currentAlive.reduce((sum, u) => sum + (FORMATION_META[u.formation]?.hateWeight || 1.0), 0);
@@ -4017,7 +4450,11 @@ function simulatePartyCombat(saveData, enemySpec, isBoss = false) {
       }
     }
 
-    const evadeChance = clamp(0.06 + (targetUnit.attr.agi - enemy.agi) * 0.012 + (FORMATION_META[targetUnit.formation]?.evadeBonus || 0) * 0.01, 0.04, 0.45);
+    const evadeChance = clamp(
+      0.06 + (targetUnit.attr.agi - enemy.agi) * 0.012 + (FORMATION_META[targetUnit.formation]?.evadeBonus || 0) * 0.01 + fx.evadeBonus,
+      0.04,
+      0.55
+    );
     if (Math.random() < evadeChance) {
       if (targetUnit.isPlayer) tracker.evasions = (tracker.evasions || 0) + 1;
       logs.push(`T${turn}：${enemy.name}の攻撃を${targetUnit.name}は紙一重で回避した！`);
@@ -4087,6 +4524,8 @@ function simulatePartyCombat(saveData, enemySpec, isBoss = false) {
           });
         }
       }
+    }
+
     }
 
     if (allies.every((a) => a.hp <= 0)) {
@@ -4563,6 +5002,7 @@ export default function App() {
         const defeatNotes = [
           `任務失敗……全滅により道中の戦利品をすべて失いました。`,
           `治療費と救助費用として所持金の半分（${formatYen(lostYen)}）を失いました。`,
+          ...applyRankUpFailure(nextSave, mission),
         ];
 
         return {
@@ -4590,6 +5030,7 @@ export default function App() {
             [
               `「${sim.enemyName}」との戦いでパーティは全滅し、救助されて街へ運ばれた`,
               `依頼は失敗。治療費と救助費用で所持金の半分（${formatYen(lostYen)}）と、道中の戦利品をすべて失った`,
+              ...(mission.isRankUp ? ['昇格試験は不合格となり、積み上げた貢献度を失った'] : []),
               ...(endedEscort ? [`${endedEscort.name}との1回限りの同行はここで終わる`] : []),
             ],
             [],
@@ -4610,6 +5051,7 @@ export default function App() {
         nextSave.escortCompanion = null;
         const retreatNotes = [
           `戦略撤退によりパーティは生還しました（依頼報酬は未達成のため獲得なし）。`,
+          ...applyRankUpFailure(nextSave, mission),
           ...(updatedYen > 0 ? [`道中で見つけた臨時収入 ${formatYen(updatedYen)} を持ち帰りました。`] : []),
           ...(updatedLoots.length > 0 ? [`道中で発見した戦利品 ${updatedLoots.map((l) => l.name).join('・')} を持ち帰りました。`] : []),
         ];
@@ -4639,6 +5081,7 @@ export default function App() {
             [
               `「${sim.enemyName}」との戦いで劣勢となり、戦略撤退して全員生還した`,
               '依頼は未達成のため報酬はない',
+              ...(mission.isRankUp ? ['昇格試験は不合格となり、積み上げた貢献度を失った'] : []),
               ...(updatedYen > 0 ? [`道中で見つけた臨時収入 ${formatYen(updatedYen)} は持ち帰った`] : []),
               ...(updatedLoots.length > 0 ? [`道中の戦利品（${updatedLoots.map((l) => l.name).join('・')}）は持ち帰った`] : []),
               ...(endedEscort ? [`${endedEscort.name}との1回限りの同行はここで終わる`] : []),
@@ -4670,6 +5113,8 @@ export default function App() {
           pendingLoots: updatedLoots,
           pendingEquips: updatedEquips,
           pendingYen: updatedYen,
+          effects: ctx.remainingEffects || [],
+          rollerId: null, // 次の行程では判定役を選び直す
         },
         battleReport: null,
         popups: [],
@@ -4720,17 +5165,41 @@ export default function App() {
 
     const gState = nextSave.guilds[guildId];
     if (gState) {
-      gState.contribution += mission.rewardContrib || 25;
-      if (gState.contribution >= gState.nextContrib && gState.rankIndex < RANK_LABELS.length - 1) {
-        gState.contribution -= gState.nextContrib;
-        gState.rankIndex += 1;
-        gState.nextContrib = Math.round(gState.nextContrib * 1.25);
-        const newRankLabel = RANK_LABELS[gState.rankIndex];
-        const gmMeta = GUILD_META[guildId];
-        const rankBullets = [`${gmMeta.name}ランクが「${newRankLabel}」へ昇進！`];
+      const gmMeta = GUILD_META[guildId];
+      const announceRankUp = (newRankLabel, extra = []) => {
+        const rankBullets = [`${gmMeta.name}ランクが「${newRankLabel}」へ昇進！`, ...extra];
         summaryNotes.push(...rankBullets);
         clearFacts.push(`この功績で主人公の${gmMeta.name}ランクが「${newRankLabel}」へ昇進する（ギルド長から告げられる）`);
         popupsToShow.push({ title: 'ランクアップ！', bullets: rankBullets });
+      };
+      if (mission.isRankUp) {
+        // 昇格試験に合格：文字ランクが上がり、新しい推奨レベル帯の依頼が解放される
+        gState.rankIndex = Math.min(RANK_LABELS.length - 1, gState.rankIndex + 1);
+        gState.contribution = 0;
+        gState.rankUpReady = false;
+        const tier = RANK_TIERS[rankTierIndex(gState.rankIndex)];
+        announceRankUp(RANK_LABELS[gState.rankIndex], [`推奨Lv.${tier.lo}〜${tier.hi}の依頼が受けられるようになりました`]);
+      } else {
+        gState.contribution += mission.rewardContrib || 0;
+        gState.nextContrib = CONTRIB_PER_RANK;
+        if (gState.contribution >= gState.nextContrib && gState.rankIndex < RANK_LABELS.length - 1) {
+          if (isTierPromotion(gState.rankIndex)) {
+            // 文字の変わる昇格は自動では上がらず、昇格試験の挑戦権を得る
+            gState.contribution = gState.nextContrib;
+            if (!gState.rankUpReady) {
+              gState.rankUpReady = true;
+              const nextLabel = RANK_LABELS[gState.rankIndex + 1];
+              const bullets = [`${gmMeta.name}の昇格試験（「${nextLabel}」）に挑戦できるようになりました`];
+              summaryNotes.push(...bullets);
+              clearFacts.push(`ギルド長から「${nextLabel}」への昇格試験を受ける資格を認められる`);
+              popupsToShow.push({ title: '昇格試験の挑戦権を獲得！', bullets });
+            }
+          } else {
+            gState.contribution -= gState.nextContrib;
+            gState.rankIndex += 1;
+            announceRankUp(RANK_LABELS[gState.rankIndex]);
+          }
+        }
       }
     }
 
@@ -4738,7 +5207,7 @@ export default function App() {
     while (nextSave.status.exp >= nextSave.status.nextLevelExp) {
       nextSave.status.exp -= nextSave.status.nextLevelExp;
       nextSave.status.level += 1;
-      nextSave.status.nextLevelExp = Math.round(nextSave.status.nextLevelExp * 1.25);
+      nextSave.status.nextLevelExp = expToNextLevel(nextSave.status.level);
       const w = nextSave.profile.traitBiases?.weights || { str: 1, vit: 1, agi: 1, int: 1, mnd: 1, luk: 1 };
       Object.keys(STAT_META).forEach((k) => {
         const gain = Math.random() < 0.45 * (w[k] || 1) ? 2 : 1;
@@ -4784,7 +5253,7 @@ export default function App() {
       while (ally.exp >= ally.nextLevelExp) {
         ally.exp -= ally.nextLevelExp;
         ally.level += 1;
-        ally.nextLevelExp = Math.round(ally.nextLevelExp * 1.25);
+        ally.nextLevelExp = expToNextLevel(ally.level);
         const w = ally.traitBiases?.weights || { str: 1, vit: 1, agi: 1, int: 1, mnd: 1, luk: 1 };
         Object.keys(STAT_META).forEach((k) => {
           ally.attributes[k] += Math.random() < 0.45 * (w[k] || 1) ? 2 : 1;
@@ -4872,10 +5341,20 @@ export default function App() {
       text: `全${mission.steps.length}行程を踏破し、報酬 ${formatYen(totalYenGain)} を獲得した。`,
     });
 
-    if (!mission.isPersonalMission) {
+    // ランクが変わったら、そのギルドの掲示板の敵レベルと報酬を新しいランクに合わせる
+    if (gState && gState.rankIndex !== saveData.guilds?.[guildId]?.rankIndex) {
+      const worldMult = nextSave.worldEvents?.current?.major?.rewardMult || 1.0;
+      nextSave.boardMissions = nextSave.boardMissions.map((bm) =>
+        bm.guildId === guildId ? applyMissionDifficulty(bm, nextSave, worldMult) : bm
+      );
+    }
+
+    if (!mission.isPersonalMission && !mission.isRankUp) {
       const freshList = buildMissionBlueprints(nextSave);
       nextSave.boardMissions = nextSave.boardMissions.map((bm) =>
-        bm.id === mission.id ? freshList.find((f) => f.guildId === bm.guildId) || bm : bm
+        bm.id === mission.id
+          ? freshList.find((f) => f.guildId === bm.guildId && f.difficulty === bm.difficulty) || bm
+          : bm
       );
     }
 
@@ -4913,6 +5392,11 @@ export default function App() {
   const handleConfirmStepOutcome = () => {
     if (!saveData || !activeQuest || !dicePopup) return;
     const mission = activeQuest.mission;
+    // 持ち越しの効果＋今回の判定の効果。戦闘が起きたら「次の戦闘」効果は消費し、「この依頼の間」効果だけ残す
+    const allEffects = [...(activeQuest.effects || []), ...(dicePopup.newEffects || [])];
+    const remainingEffects = dicePopup.needsCombat
+      ? allEffects.filter((e) => DICE_EFFECT_META[e.id]?.scope === 'mission')
+      : allEffects;
 
     if (dicePopup.needsCombat) {
       const isBoss = dicePopup.outcomeType === 'combat_boss';
@@ -4930,9 +5414,22 @@ export default function App() {
             isTightDifficulty: Boolean(mission.isTightDifficulty),
           };
 
-      const sim = simulatePartyCombat(saveData, eSpec, isBoss);
+      // 大失敗の罠：戦闘の前に全員のHPを削る
+      const battleSave = dicePopup.trap ? safeClone(saveData) : saveData;
+      if (dicePopup.trap) {
+        const hurt = (res) => {
+          res.hp.current = Math.max(1, res.hp.current - Math.round(res.hp.max * TRAP_HP_RATIO));
+        };
+        hurt(battleSave.status.resources);
+        battleSave.party.forEach((m) => hurt(m.resources));
+      }
+      const sim = simulatePartyCombat(
+        battleSave,
+        { ...eSpec, difficulty: mission.difficulty || 'normal', effects: allEffects },
+        isBoss
+      );
       // 結果をこの時点で確定し、依頼の決着がつく場合は完了場面の会話を戦闘チャット再生中に先行生成する
-      const resolution = computeStepResolution(sim, { isBoss, foundLoot: null, foundYen: 0 });
+      const resolution = computeStepResolution(sim, { isBoss, foundLoot: null, foundYen: 0, remainingEffects });
       const sceneId = resolution.sceneSpec ? startScene(resolution.sceneSpec) : null;
       setDicePopup(null);
       setCombatVisibleCount(1);
@@ -4947,7 +5444,12 @@ export default function App() {
     }
 
     applyStepResolution(
-      computeStepResolution(null, { isBoss: false, foundLoot: dicePopup.foundLoot, foundYen: dicePopup.foundYen }),
+      computeStepResolution(null, {
+        isBoss: false,
+        foundLoot: dicePopup.foundLoot,
+        foundYen: dicePopup.foundYen,
+        remainingEffects,
+      }),
       null
     );
   };
@@ -5200,13 +5702,10 @@ export default function App() {
   };
 
 
-  const handleRollStepDice = () => {
-    if (!saveData || !activeQuest) return;
-    const step = activeQuest.mission.steps[activeQuest.currentStepIndex];
-    if (!step) return;
-
+  // 行程の判定役の候補（能力値の高い順）。stepの判定能力で比べる
+  const getStepRollCandidates = (step) => {
     const pAttr = getEffectiveAttributes(saveData);
-    const candidates = [
+    return [
       {
         id: 'player',
         name: saveData.profile.name,
@@ -5222,55 +5721,76 @@ export default function App() {
         isPlayer: false,
         statVal: getMemberEffectiveAttributes(m)[step.checkStat] || 10,
       })),
-    ].sort((a, b) => b.statVal - a.statVal);
+    ].sort((x, y) => y.statVal - x.statVal);
+  };
 
-    const bestHelper = candidates[0];
+  const handleRollStepDice = () => {
+    if (!saveData || !activeQuest) return;
+    const step = activeQuest.mission.steps[activeQuest.currentStepIndex];
+    if (!step) return;
+
+    // 判定役：プレイヤーが選んだ人物（未選択なら能力値が最も高い人物）
+    const candidates = getStepRollCandidates(step);
+    const bestHelper = candidates.find((c) => c.id === activeQuest.rollerId) || candidates[0];
     const escortBonus = saveData.escortCompanion ? 1 : 0;
     const buffBonus = saveData.worldState?.activeDailyBuff === 'scout_sense' ? 1 : 0;
     const statBonus = Math.max(1, Math.floor(bestHelper.statVal / 4)) + escortBonus + buffBonus;
+    const dc = stepDifficultyClass(activeQuest.mission.enemyLevel);
 
     const die1 = Math.floor(Math.random() * 6) + 1;
     const die2 = Math.floor(Math.random() * 6) + 1;
-    const rawRoll = die1 + die2;
-    const totalRoll = rawRoll + statBonus;
+    const totalRoll = die1 + die2 + statBonus;
 
     const isFinalBoss = Boolean(step.isFinalBossStep) || activeQuest.currentStepIndex === activeQuest.mission.steps.length - 1;
-    let outcomeType = 'combat';
-    let titleLabel = '警戒突破・遭遇戦';
-    let summaryText = '前方に潜んでいた敵対勢力と遭遇し、戦闘に突入する！';
+    const judged = judgeStepDice({ die1, die2, bonus: statBonus, dc, isFinal: isFinalBoss, rollerId: bestHelper.id });
+    const { outcomeType, tier } = judged;
     let foundLoot = null;
     let foundYen = 0;
 
-    if (isFinalBoss) {
-      outcomeType = 'combat_boss';
-      titleLabel = '最終決戦・標的出現！';
+    const tierLabel = DICE_TIER_META[tier].label;
+    const critNote = judged.critical ? '（6のゾロ目！）' : judged.fumble ? '（1のゾロ目……ファンブル）' : '';
+    let titleLabel = `${tierLabel}${critNote}`;
+    let summaryText = '';
+    if (outcomeType === 'combat_boss') {
+      titleLabel = `${tierLabel}${critNote}・最終決戦`;
       summaryText = `ついに依頼の核心である「${activeQuest.mission.enemyName}」が姿を現した！`;
-    } else if (totalRoll >= 14) {
-      outcomeType = 'treasure';
-      titleLabel = '大成功・隠し財宝の発見！';
+    } else if (outcomeType === 'treasure') {
       if (Math.random() < 0.65) {
         foundLoot = rollDropLoot(false);
         summaryText = `見事な観察と手際で、道中の隠し保管場所から「${foundLoot.name}」を発見した！（戦闘回避）`;
       } else {
-        foundYen = 1200 + saveData.status.level * 450;
+        foundYen = 1200 + activeQuest.mission.enemyLevel * 450;
         summaryText = `機転を利かせた進路選択で、忘れ去られた旅人の金貨袋（${formatYen(foundYen)}）を確保した！（戦闘回避）`;
       }
-    } else if (totalRoll >= 11) {
-      outcomeType = 'smooth';
-      titleLabel = '成功・無傷での経路突破';
+    } else if (outcomeType === 'smooth') {
       summaryText = '敵の巡回や仕掛けを鮮やかにやり過ごし、体力を温存したまま次の行程へ進んだ！';
-    } else if (totalRoll <= 6) {
-      outcomeType = 'ambush';
-      titleLabel = '不覚・伏兵の強襲！';
+    } else if (outcomeType === 'combat') {
+      summaryText = '前方に潜んでいた敵対勢力と遭遇し、戦闘に突入する！';
+    } else if (judged.trap) {
+      summaryText = '仕掛けられた罠に掛かり、手傷を負ったまま敵に囲まれた！';
+    } else {
       summaryText = '死角からの奇襲を受け、包囲された状態で戦闘が始まった！';
     }
+    if (judged.trap) summaryText += `（全員のHP-${Math.round(TRAP_HP_RATIO * 100)}%）`;
+    const effectTexts = judged.effects.map((e) => `${DICE_EFFECT_META[e.id].label}：${DICE_EFFECT_META[e.id].desc}`);
 
     const sceneId = startScene(
       buildStepSceneSpec(
         saveData,
         activeQuest.mission,
         step,
-        { bestHelper, die1, die2, statBonus, totalRoll, outcomeType, titleLabel, summaryText, foundLoot, foundYen },
+        {
+          bestHelper,
+          die1,
+          die2,
+          statBonus,
+          totalRoll,
+          outcomeType,
+          titleLabel,
+          summaryText: [summaryText, ...effectTexts].join('／'),
+          foundLoot,
+          foundYen,
+        },
         questSceneMemoRef.current
       )
     );
@@ -5281,13 +5801,17 @@ export default function App() {
       die1,
       die2,
       statBonus,
+      dc,
       totalRoll,
+      tier,
       outcomeType,
       titleLabel,
       summaryText,
       foundLoot,
       foundYen,
-      needsCombat: outcomeType === 'combat' || outcomeType === 'combat_boss' || outcomeType === 'ambush',
+      newEffects: judged.effects,
+      trap: judged.trap,
+      needsCombat: judged.needsCombat,
       combatResult: null,
       sceneId,
     });
@@ -5365,6 +5889,7 @@ ${combatsText}
     const resolvedTitle = activeQuest.mission.title || 'ギルド依頼';
     nextSave.worldState.dailyLogs.push(`依頼「${resolvedTitle}」の途中で撤退帰還した。`);
     const gmId = activeQuest.mission.guildId || 'subjugation';
+    const rankUpNotes = applyRankUpFailure(nextSave, activeQuest.mission);
 
     const endedEscort = nextSave.escortCompanion;
     nextSave.escortCompanion = null;
@@ -5381,6 +5906,7 @@ ${combatsText}
         [
           `第${activeQuest.currentStepIndex + 1}行程の手前で依頼を中断し、自らの判断で街へ引き返した`,
           '依頼は未達成のため報酬はない',
+          ...(rankUpNotes.length > 0 ? ['昇格試験を途中で放棄したため不合格となり、積み上げた貢献度を失った'] : []),
           ...(activeQuest.pendingYen > 0 ? [`道中で確保した臨時資金 ${formatYen(activeQuest.pendingYen)} は持ち帰った`] : []),
           ...(activeQuest.pendingLoots.length > 0
             ? [`道中の戦利品（${activeQuest.pendingLoots.map((l) => l.name).join('・')}）は持ち帰った`]
@@ -5396,6 +5922,7 @@ ${combatsText}
         title: '途中撤退・帰還',
         bullets: [
           `依頼「${resolvedTitle}」を中断し街へ帰還`,
+          ...rankUpNotes,
           ...(activeQuest.pendingYen > 0 ? [`確保した臨時資金 ${formatYen(activeQuest.pendingYen)} を持ち帰り`] : []),
           ...(activeQuest.pendingLoots.length > 0
             ? [`確保した戦利品「${activeQuest.pendingLoots.map((l) => l.name).join('・')}」を持ち帰り`]
@@ -6389,6 +6916,59 @@ ${combatsText}
                           </span>
                         </div>
                         <p className="text-[11px] text-slate-300 leading-relaxed">{curStep.desc}</p>
+                        {(() => {
+                          const cands = getStepRollCandidates(curStep);
+                          const chosenId = activeQuest.rollerId || cands[0]?.id;
+                          const dc = stepDifficultyClass(activeQuest.mission.enemyLevel);
+                          return (
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between text-[10px]">
+                                <span className="text-slate-300 font-bold">判定役を選ぶ（{checkLabel}）</span>
+                                <span className="text-slate-400">目標値 {dc}（2D6＋補正で比べる）</span>
+                              </div>
+                              <div className="flex gap-1.5 flex-wrap">
+                                {cands.map((c) => (
+                                  <button
+                                    key={`roller_${c.id}`}
+                                    type="button"
+                                    onClick={() => setActiveQuest({ ...activeQuest, rollerId: c.id })}
+                                    aria-pressed={chosenId === c.id}
+                                    className={`pl-1 pr-2 py-1 rounded-lg border text-[10px] font-bold flex items-center gap-1.5 ${
+                                      chosenId === c.id
+                                        ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                                        : 'bg-slate-900 border-slate-700 text-slate-400'
+                                    }`}
+                                  >
+                                    <Portrait src={portraitById(c.id)} name={c.name} size="xs" />
+                                    <span>
+                                      {c.name}
+                                      <span className="block font-mono font-normal">
+                                        {checkLabel}{c.statVal}・補正+{Math.max(1, Math.floor(c.statVal / 4))}
+                                      </span>
+                                    </span>
+                                  </button>
+                                ))}
+                              </div>
+                              {(activeQuest.effects || []).length > 0 && (
+                                <div className="flex gap-1 flex-wrap">
+                                  {activeQuest.effects.map((e, i) => (
+                                    <span
+                                      key={`fx_${i}`}
+                                      title={DICE_EFFECT_META[e.id]?.desc}
+                                      className={`px-1.5 py-0.5 rounded border text-[9px] font-extrabold ${
+                                        DICE_EFFECT_META[e.id]?.kind === 'buff'
+                                          ? 'bg-emerald-950 border-emerald-400/50 text-emerald-200'
+                                          : 'bg-rose-950 border-rose-400/50 text-rose-200'
+                                      }`}
+                                    >
+                                      {DICE_EFFECT_META[e.id]?.label}：{DICE_EFFECT_META[e.id]?.desc}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                         <div className="flex items-center justify-between text-[10px] text-slate-400 pt-1 border-t border-slate-900">
                           <span>関連人物・標的：{curStep.relatedPerson || '現地の案内人'}</span>
                           <span>
@@ -6672,10 +7252,55 @@ ${combatsText}
                       <div className="flex items-center justify-between text-[10px] text-slate-400">
                         <span>{gMeta.desc}</span>
                         <span className="font-mono shrink-0 ml-2">
-                          貢献 {gState.contribution}/{gState.nextContrib}
+                          貢献 {gState.contribution}/{gState.nextContrib || CONTRIB_PER_RANK}
                         </span>
                       </div>
+                      <div className="text-[10px] text-slate-300 bg-slate-950/70 border border-slate-800 rounded-lg px-2 py-1">
+                        {(() => {
+                          const tier = RANK_TIERS[rankTierIndex(gState.rankIndex)];
+                          const nextLabel = RANK_LABELS[gState.rankIndex + 1];
+                          return (
+                            <>
+                              {tier.letter}ランク帯：推奨Lv.{tier.lo}〜{tier.hi}（{RECOMMENDED_PARTY_SIZE}人基準）
+                              {nextLabel &&
+                                (isTierPromotion(gState.rankIndex)
+                                  ? `／貢献度を満たすと「${nextLabel}」への昇格試験に挑戦できます`
+                                  : `／貢献度を満たすと「${nextLabel}」に昇進`)}
+                            </>
+                          );
+                        })()}
+                      </div>
                     </div>
+
+                    {/* 昇格試験（ランクアップミッション） */}
+                    {gState.rankUpReady && (() => {
+                      const ru = buildRankUpMission(saveData, selectedGuildTab);
+                      const locked = (gState.rankUpAvailableDay || 0) > worldState.day;
+                      return (
+                        <div className="bg-amber-950/40 border-2 border-amber-400/70 rounded-2xl p-3 space-y-2 text-xs">
+                          <div className="flex items-start justify-between gap-2">
+                            <h3 className="font-extrabold text-sm text-amber-200 leading-snug">{ru.title}</h3>
+                            <span className={`px-2 py-0.5 rounded border text-[10px] font-extrabold shrink-0 ${DIFFICULTY_META.rankup.badge}`}>
+                              推奨Lv.{ru.enemyLevel}・{RECOMMENDED_PARTY_SIZE}人
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-300 leading-relaxed">{ru.description}</p>
+                          <div className="text-[10px] text-slate-300">達成条件：{ru.clearCondition}</div>
+                          <EnemyHint mission={ru} />
+                          <div className="flex items-center justify-between pt-1">
+                            <span className="text-[11px] font-mono font-extrabold text-amber-300">報酬：{formatYen(ru.rewardYen)}・ランク昇格</span>
+                            <button
+                              type="button"
+                              disabled={locked}
+                              onClick={() => handleStartMission(ru)}
+                              className="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 font-extrabold text-xs shadow"
+                            >
+                              {locked ? '明日から挑戦可' : '昇格試験に挑む'}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     <div className="space-y-2.5">
                       {guildMissions.map((m) => (
@@ -6685,9 +7310,16 @@ ${combatsText}
                         >
                           <div className="flex items-start justify-between gap-2">
                             <h3 className="font-extrabold text-sm text-slate-100 leading-snug">{m.title}</h3>
-                            <span className="px-2 py-0.5 rounded bg-slate-800 text-amber-300 font-mono text-[10px] font-bold shrink-0">
-                              危険Lv.{m.enemyLevel}
-                            </span>
+                            <div className="flex flex-col items-end gap-1 shrink-0">
+                              <span
+                                className={`px-2 py-0.5 rounded border text-[10px] font-extrabold ${(DIFFICULTY_META[m.difficulty] || DIFFICULTY_META.normal).badge}`}
+                              >
+                                {(DIFFICULTY_META[m.difficulty] || DIFFICULTY_META.normal).label}
+                              </span>
+                              <span className="px-2 py-0.5 rounded bg-slate-800 text-amber-300 font-mono text-[10px] font-bold">
+                                推奨Lv.{m.enemyLevel}・{RECOMMENDED_PARTY_SIZE}人
+                              </span>
+                            </div>
                           </div>
                           <p className="text-[11px] text-slate-300 leading-relaxed">{m.description}</p>
                           <div className="bg-slate-950 border border-slate-800/90 rounded-xl p-2 space-y-1 text-[10px] text-slate-300">
@@ -6713,7 +7345,9 @@ ${combatsText}
                             <div className="text-[11px]">
                               <span className="text-slate-400">報酬：</span>
                               <span className="font-mono font-extrabold text-amber-300">{formatYen(m.rewardYen)}</span>
-                              <span className="text-[10px] text-slate-400 ml-1.5">（全{m.steps?.length || 2}行程）</span>
+                              <span className="text-[10px] text-slate-400 ml-1.5">
+                                （全{m.steps?.length || 2}行程・貢献+{m.rewardContrib || 0}）
+                              </span>
                             </div>
                             <button
                               type="button"
@@ -6766,6 +7400,8 @@ ${combatsText}
                           const specId = `spec_${Date.now()}`;
                           const guildKeys = ['subjugation', 'exploration', 'commerce', 'mediation'];
                           const chosenGuild = guildKeys[Math.floor(Math.random() * guildKeys.length)];
+                          const rumorLevel = missionEnemyLevel(guilds[chosenGuild]?.rankIndex || 0, 'hard') + 1;
+                          const rumorRewards = missionRewards(rumorLevel, 'hard');
                           const rumorTemplates = [
                             {
                               title: '【裏情報】封鎖された旧王家地下宝物庫の隠し扉',
@@ -6806,9 +7442,9 @@ ${combatsText}
                             nights: 0,
                             enemyName: picked.enemyName,
                             archetype: picked.archetype,
-                            enemyLevel: lv + 1,
-                            rewardYen: Math.round((13000 + lv * 3200) * 1.2),
-                            rewardExp: 65 + lv * 18,
+                            enemyLevel: rumorLevel,
+                            rewardYen: Math.round(rumorRewards.rewardYen * 1.2),
+                            rewardExp: rumorRewards.rewardExp,
                             rewardContrib: 40,
                             title: picked.title,
                             description: picked.desc,
@@ -8760,12 +9396,31 @@ ${combatsText}
               <span className="text-xs font-extrabold text-amber-300">{dicePopup.step.name}</span>
               <span className="px-2 py-0.5 rounded bg-slate-800 font-mono text-xs font-extrabold text-sky-300">
                 2D6({dicePopup.die1}+{dicePopup.die2}) + {dicePopup.statBonus} = {dicePopup.totalRoll}
+                {dicePopup.dc ? ` ／ 目標 ${dicePopup.dc}` : ''}
               </span>
             </div>
 
             <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-1.5 text-xs">
-              <div className="font-extrabold text-sm text-amber-200">{dicePopup.titleLabel}</div>
+              <div className={`font-extrabold text-sm ${DICE_TIER_META[dicePopup.tier]?.color || 'text-amber-200'}`}>
+                {dicePopup.titleLabel}
+              </div>
               <p className="text-slate-300 leading-relaxed">{dicePopup.summaryText}</p>
+              {(dicePopup.newEffects || []).length > 0 && (
+                <div className="flex gap-1 flex-wrap pt-0.5">
+                  {dicePopup.newEffects.map((e, i) => (
+                    <span
+                      key={`nfx_${i}`}
+                      className={`px-1.5 py-0.5 rounded border text-[10px] font-extrabold ${
+                        DICE_EFFECT_META[e.id]?.kind === 'buff'
+                          ? 'bg-emerald-950 border-emerald-400/50 text-emerald-200'
+                          : 'bg-rose-950 border-rose-400/50 text-rose-200'
+                      }`}
+                    >
+                      {DICE_EFFECT_META[e.id]?.label}：{DICE_EFFECT_META[e.id]?.desc}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
 
             <SceneDialogue key={dicePopup.sceneId} scene={sceneMap[dicePopup.sceneId]} portraitFor={portraitByName} />
