@@ -163,8 +163,8 @@ const TACTICS_PRIORITY_META = {
 
 const UNIT_STANCE_META = {
   balanced: { id: 'balanced', label: '標準AI', desc: '状況に応じてスキルと通常攻撃を使い分ける' },
-  aggressive: { id: 'aggressive', label: 'スキル積極', desc: 'コストが足りる限り積極的に固有スキルを発動する' },
-  conserve: { id: 'conserve', label: '資源温存', desc: 'SP/MPを50%以上残すように立ち回り通常攻撃を交える' },
+  aggressive: { id: 'aggressive', label: 'スキル積極', desc: '温存せず、コストが足りる限りスキルを使う（後の依頼で息切れしやすい）' },
+  conserve: { id: 'conserve', label: '資源温存', desc: 'その日の残りの依頼に備えてSP/MPを多めに残し、通常攻撃を中心に戦う' },
   support: { id: 'support', label: '援護優先', desc: '仲間の負傷に敏感に反応し、回復や庇う行動を優先する' },
 };
 
@@ -528,7 +528,7 @@ const GEMINI_TIMEOUT_MS = 90000; // 夜の物語など長文の上限
 const GEMINI_LIST_TIMEOUT_MS = 20000; // モデル一覧の取得
 const GEMINI_SHORT_TIMEOUT_MS = 30000; // 接続テスト・会話劇など短い生成
 // 画面に表示する版。ブラウザが古い版を表示していないか確認するために使う
-const APP_BUILD = '2026-12-06 #12';
+const APP_BUILD = '2026-12-07 #13';
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
@@ -2133,8 +2133,10 @@ function generateInspiredSkillForPlayer(saveData) {
   const w = saveData.profile.traitBiases?.weights || { str: 1, vit: 1, agi: 1, int: 1, mnd: 1, luk: 1 };
   const uid = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
 
+  // 閃くアクティブ技は主人公の系統（物理系／魔法系）に合わせる
+  const style = saveData.profile.combatStyle || getWeaponType(saveData.equipments?.weapon);
   if (Math.random() < 0.65) {
-    if (w.int >= w.str && w.int >= w.agi) {
+    if (style === 'magic') {
       const names = ['星辰の奔流', '蒼炎の魔導陣', '聖銀の浄化光', '雷鳴の魔槍'];
       const chosenName = pickRandom(names);
       return {
@@ -2429,7 +2431,7 @@ function generateSingleTavernCandidate(playerLevel, playerTraitsText = '') {
       mp: { current: maxMp, max: maxMp, regenPerTurn: Math.max(4, Math.round(attributes.mnd * 0.35)) },
     },
     equipments: {
-      weapon: null,
+      weapon: buildRoleStarterWeapon(combatRole, lv),
       armor: null,
       accessory: null,
     },
@@ -3026,6 +3028,17 @@ function sanitizeSaveData(raw) {
   cloned.profile.portrait = isKnownPortrait(cloned.profile.portrait)
     ? cloned.profile.portrait
     : pickPortrait(cloned.profile.gender, null);
+  // 武器の区分（物理/魔法）を補い、古い魔法武器の能力値を直す
+  if (cloned.equipments?.weapon) cloned.equipments.weapon = normalizeWeapon(cloned.equipments.weapon);
+  cloned.inventoryEquipments = (cloned.inventoryEquipments || []).map(normalizeWeapon);
+  if (!cloned.profile.combatStyle) cloned.profile.combatStyle = getWeaponType(cloned.equipments?.weapon);
+  // 仲間・酒場の候補：武器がなければ役割に合った初期武器を持たせる
+  const withRoleWeapon = (m) => ({
+    armor: null,
+    accessory: null,
+    ...(m.equipments || {}),
+    weapon: m.equipments?.weapon ? normalizeWeapon(m.equipments.weapon) : buildRoleStarterWeapon(m.combatRole, m.level || 1),
+  });
   if (!cloned.profile.freeText) {
     cloned.profile.freeText = {
       lifeGoal: '辺境から名を上げる',
@@ -3043,6 +3056,7 @@ function sanitizeSaveData(raw) {
       ...m,
       stance: m.stance || 'balanced',
       portrait: ensurePortrait(m.portrait, m.gender, m.firstPerson),
+      equipments: withRoleWeapon(m),
       goalContributed: m.goalContributed !== undefined ? m.goalContributed : true,
       freeText: {
         ...m.freeText,
@@ -3061,6 +3075,7 @@ function sanitizeSaveData(raw) {
       ...c,
       goalContributed: Boolean(c.goalContributed),
       portrait: ensurePortrait(c.portrait, c.gender, c.firstPerson),
+      equipments: withRoleWeapon(c),
       freeText: {
         ...c.freeText,
         specialtyAndConnections: c.freeText?.specialtyAndConnections || pickRandomSpecialtyConnection(),
@@ -3087,6 +3102,234 @@ function sanitizeSaveData(raw) {
     cloned.boardMissions = buildMissionBlueprints(cloned);
   }
   return cloned;
+}
+
+// ============================================================================
+// 物理/魔法の区分（武器・スキル・敵）
+// 物理：筋力で攻め、相手の耐久で減る。SPを使う
+// 魔法：知力で攻め、相手の精神で減る。MPを使う
+// ============================================================================
+const ATTACK_TYPE_META = {
+  physical: {
+    label: '物理',
+    resource: 'sp',
+    resourceLabel: 'SP',
+    badge: 'bg-orange-950 border-orange-400/50 text-orange-200',
+  },
+  magic: {
+    label: '魔法',
+    resource: 'mp',
+    resourceLabel: 'MP',
+    badge: 'bg-violet-950 border-violet-400/50 text-violet-200',
+  },
+};
+
+const NORMAL_ATTACK_COST = 1; // 通常攻撃の消費（SPまたはMP）
+const EXHAUSTED_POWER_MULT = 0.5; // 資源切れ時の通常攻撃の威力
+const SKILL_STAT_FACTOR = 1.65; // スキル：筋力（知力）×係数×スキル倍率
+const NORMAL_STAT_FACTOR = 1.7; // 通常攻撃：筋力（知力）×係数
+
+// 名前に杖・魔導書などを含む武器は魔法、それ以外は物理
+const MAGIC_WEAPON_PATTERN = /杖|魔導書|聖典|オーブ|宝珠|ワンド/;
+
+function getWeaponType(eq) {
+  if (!eq) return 'physical'; // 素手は物理
+  if (eq.weaponType === 'magic' || eq.weaponType === 'physical') return eq.weaponType;
+  return MAGIC_WEAPON_PATTERN.test(eq.name || '') ? 'magic' : 'physical';
+}
+
+// スキルの区分：支援（回復など）は武器を問わず使える
+function getSkillType(skill) {
+  if (skill?.category === 'support') return 'support';
+  return skill?.category === 'magic' ? 'magic' : 'physical';
+}
+
+function isSkillUsableWithWeapon(skill, weaponType) {
+  const t = getSkillType(skill);
+  return t === 'support' || t === weaponType;
+}
+
+// 武器に区分を付け、魔法武器なのに筋力・敏捷が付いている古いデータは知力・精神に振り替える
+function normalizeWeapon(eq) {
+  if (!eq || eq.slot !== 'weapon') return eq;
+  const weaponType = getWeaponType(eq);
+  const next = { ...eq, weaponType };
+  const st = { ...(eq.stats || {}) };
+  if (weaponType === 'magic' && (st.str || 0) + (st.agi || 0) > 0 && !(st.int || 0)) {
+    st.int = (st.int || 0) + (st.str || 0);
+    st.mnd = (st.mnd || 0) + (st.agi || 0);
+    st.str = 0;
+    st.agi = 0;
+    next.stats = st;
+  }
+  return next;
+}
+
+// 武器の能力値：物理は筋力・敏捷、魔法は知力・精神
+function weaponStats(weaponType, power) {
+  const stats = { str: 0, vit: 0, agi: 0, int: 0, mnd: 0, luk: 0 };
+  if (weaponType === 'magic') {
+    stats.int = Math.ceil(power * 0.6);
+    stats.mnd = Math.floor(power * 0.4);
+  } else {
+    stats.str = Math.ceil(power * 0.6);
+    stats.agi = Math.floor(power * 0.4);
+  }
+  return stats;
+}
+
+const STARTER_WEAPON_NAMES = { physical: 'ギルド支給の鉄剣', magic: 'ギルド支給の樫の杖' };
+
+// 主人公の初期アクティブスキル（系統ごと）
+const STARTER_ACTIVE_SKILLS = {
+  physical: [
+    {
+      id: 'sk_init_slash',
+      name: '疾風斬り',
+      category: 'physical',
+      resourceType: 'sp',
+      cost: 10,
+      powerMultiplier: 1.45,
+      hitBonus: 12,
+      masteryLevel: 1,
+      description: 'SPを10消費して素早く踏み込み、威力1.45倍の斬撃を放つ基本剣技。',
+    },
+    {
+      id: 'sk_init_thrust',
+      name: '踏み込み突き',
+      category: 'physical',
+      resourceType: 'sp',
+      cost: 8,
+      powerMultiplier: 1.3,
+      hitBonus: 16,
+      masteryLevel: 1,
+      description: 'SPを8消費して懐へ飛び込み、威力1.30倍の突きを放つ。消費が軽い。',
+    },
+  ],
+  magic: [
+    {
+      id: 'sk_init_bolt',
+      name: '魔導の光矢',
+      category: 'magic',
+      resourceType: 'mp',
+      cost: 10,
+      powerMultiplier: 1.5,
+      hitBonus: 15,
+      masteryLevel: 1,
+      description: 'MPを10消費して魔力の矢を放ち、威力1.50倍の魔法ダメージを与える。',
+    },
+    {
+      id: 'sk_init_frost',
+      name: '氷礫の連弾',
+      category: 'magic',
+      resourceType: 'mp',
+      cost: 8,
+      powerMultiplier: 1.35,
+      hitBonus: 18,
+      masteryLevel: 1,
+      description: 'MPを8消費して氷の礫を撃ち出し、威力1.35倍の魔法ダメージを与える。消費が軽い。',
+    },
+  ],
+};
+
+// 役割ごとの初期武器（酒場の仲間用）
+const ROLE_STARTER_WEAPON = {
+  tank: { weaponType: 'physical', name: '使い込まれた戦槌' },
+  striker: { weaponType: 'physical', name: '鋼の長剣' },
+  scout: { weaponType: 'physical', name: '狩人の短弓' },
+  caster: { weaponType: 'magic', name: '見習いの魔導杖' },
+  healer: { weaponType: 'magic', name: '祈りの錫杖' },
+};
+
+function buildStarterWeapon(weaponType, level = 1, name = null) {
+  const power = 4 + Math.floor(level * 0.8);
+  return {
+    uid: `eq_start_w_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    name: name || STARTER_WEAPON_NAMES[weaponType] || STARTER_WEAPON_NAMES.physical,
+    slot: 'weapon',
+    weaponType,
+    rarity: 'common',
+    enhanceLevel: 0,
+    enhanceBonusRatio: 0,
+    stats: weaponStats(weaponType, power),
+    passive: null,
+    baseValue: 1500,
+  };
+}
+
+function buildRoleStarterWeapon(role, level = 1) {
+  const def = ROLE_STARTER_WEAPON[role] || ROLE_STARTER_WEAPON.striker;
+  return buildStarterWeapon(def.weaponType, level, def.name);
+}
+
+// 敵のタイプ：能力値の傾向と攻撃の区分（magicRate＝魔法攻撃を使う確率）
+const ENEMY_ARCHETYPE_META = {
+  balanced: {
+    label: '均衡型',
+    weights: { str: 1.0, vit: 1.0, agi: 1.0, int: 1.0, mnd: 1.0, luk: 1.0 },
+    magicRate: 0.3,
+    attackLabel: '物理主体（時々魔法）',
+    weakness: null,
+    hint: '目立った弱点はない',
+  },
+  brute: {
+    label: '剛力型',
+    weights: { str: 1.2, vit: 1.3, agi: 0.85, int: 0.6, mnd: 0.65, luk: 0.8 },
+    magicRate: 0,
+    attackLabel: '物理',
+    weakness: 'magic',
+    hint: '耐久が高く物理に強いが、魔法が効きやすい',
+  },
+  agile: {
+    label: '俊敏型',
+    weights: { str: 1.05, vit: 0.9, agi: 1.45, int: 0.7, mnd: 0.85, luk: 1.1 },
+    magicRate: 0,
+    attackLabel: '物理',
+    weakness: null,
+    hint: '素早く、攻撃が当たりにくい',
+  },
+  caster: {
+    label: '魔導型',
+    weights: { str: 0.6, vit: 0.7, agi: 0.95, int: 1.2, mnd: 1.3, luk: 1.0 },
+    magicRate: 0.75,
+    attackLabel: '魔法',
+    weakness: 'physical',
+    hint: '精神が高く魔法に強いが、物理が効きやすい',
+  },
+};
+
+// 敵の攻撃力＝筋力（知力）×係数、敵の守り＝耐久（精神）×係数
+const ENEMY_POWER_FACTOR = 1.15;
+
+// 戦闘AIの資源温存：後に控える依頼1件につき、最大値のこの割合のSP/MPを残す。ボス戦では少し緩める
+const RESERVE_PER_MISSION = { balanced: 0.3, conserve: 0.4 };
+const RESERVE_BOSS_MULT = 0.85;
+const ENEMY_DEF_FACTOR = 0.35;
+
+// 依頼書に出す標的のタイプと弱点のヒント
+function EnemyHint({ mission }) {
+  const meta = ENEMY_ARCHETYPE_META[mission.archetype] || ENEMY_ARCHETYPE_META.balanced;
+  return (
+    <div className="text-[10px] text-slate-400 flex items-center gap-1 flex-wrap">
+      <span>標的：{mission.enemyName || '不明'}（{meta.label}・攻撃：{meta.attackLabel}）</span>
+      {meta.weakness && (
+        <span className={`px-1.5 py-0.5 rounded border font-extrabold ${ATTACK_TYPE_META[meta.weakness].badge}`}>
+          弱点：{ATTACK_TYPE_META[meta.weakness].label}
+        </span>
+      )}
+      <span className="text-slate-500">— {meta.hint}</span>
+    </div>
+  );
+}
+
+function buildEnemyAttributes(level, archetype) {
+  const meta = ENEMY_ARCHETYPE_META[archetype] || ENEMY_ARCHETYPE_META.balanced;
+  const base = 8.5 + level * 2.4;
+  const attr = {};
+  Object.keys(STAT_META).forEach((k) => {
+    attr[k] = Math.max(1, Math.round(base * (meta.weights[k] || 1)));
+  });
+  return attr;
 }
 
 function getEffectiveAttributes(saveData) {
@@ -3390,8 +3633,13 @@ function simulatePartyCombat(saveData, enemySpec, isBoss = false) {
     healThreshold: 0.55,
     retreatHpThreshold: 0.18,
   };
-  const condRegenMult = CONDITION_META[saveData.status.condition]?.regenMult || 1.0;
+  // 調子（絶好調〜衰弱）は主人公の攻撃力に効く：絶好調+10%／疲労-10%／衰弱-20%
+  const condPowerMult = 1 + ((CONDITION_META[saveData.status.condition]?.regenMult || 1.0) - 1) * 0.4;
   const moodCrit = MOOD_META[saveData.status.mood]?.critBonus || 0;
+  // その日の残り依頼数（今の依頼を含む）：3件中1件目は1.0、2件目は0.5、最後は0 の割合で温存
+  const maxDaily = saveData.worldState?.maxMissionsPerDay || 3;
+  const missionsLeft = Math.max(1, maxDaily - (saveData.worldState?.missionsToday || 0));
+  const laterMissions = missionsLeft - 1; // この依頼の後に控える依頼の数
   const dailyBuff = saveData.worldState?.activeDailyBuff;
 
   const pActiveSkills = (saveData.skills?.active || []).filter((s) =>
@@ -3409,15 +3657,14 @@ function simulatePartyCombat(saveData, enemySpec, isBoss = false) {
       formation: saveData.profile.formation || 'middle',
       stance: saveData.profile.stance || 'balanced',
       trust: 1000,
+      weaponType: getWeaponType(saveData.equipments?.weapon),
       attr: pAttr,
       hp: saveData.status.resources.hp.current,
       maxHp: saveData.status.resources.hp.max,
       sp: saveData.status.resources.sp.current,
       maxSp: saveData.status.resources.sp.max,
-      spRegen: Math.max(3, Math.round((saveData.status.resources.sp.regenPerTurn || 6) * condRegenMult)),
       mp: saveData.status.resources.mp.current,
       maxMp: saveData.status.resources.mp.max,
-      mpRegen: Math.max(3, Math.round((saveData.status.resources.mp.regenPerTurn || 6) * condRegenMult)),
       skills: pActiveSkills,
       undyingUsed: false,
     },
@@ -3431,15 +3678,14 @@ function simulatePartyCombat(saveData, enemySpec, isBoss = false) {
       formation: m.formation || 'front',
       stance: m.stance || 'balanced',
       trust: m.trust || 20,
+      weaponType: getWeaponType(m.equipments?.weapon),
       attr: getMemberEffectiveAttributes(m),
       hp: m.resources.hp.current,
       maxHp: m.resources.hp.max,
       sp: m.resources.sp.current,
       maxSp: m.resources.sp.max,
-      spRegen: m.resources.sp.regenPerTurn || 5,
       mp: m.resources.mp.current,
       maxMp: m.resources.mp.max,
-      mpRegen: m.resources.mp.regenPerTurn || 5,
       skills: (m.activeSkills || []).filter((s) => (m.equippedActiveIds || []).includes(s.id)),
       undyingUsed: false,
     })),
@@ -3449,6 +3695,11 @@ function simulatePartyCombat(saveData, enemySpec, isBoss = false) {
   const bossMult = isBoss ? 1.45 : 1.0;
   const tightMult = enemySpec.isTightDifficulty ? 1.24 : 1.0;
   const eMaxHp = Math.round((58 + eLv * 24 + (allies.length - 1) * (18 + eLv * 8)) * bossMult * tightMult);
+  // 敵も6つの能力値を持つ：物理攻撃は筋力、魔法攻撃は知力。耐久で物理を、精神で魔法を軽減する
+  const archMeta = ENEMY_ARCHETYPE_META[enemySpec.archetype] || ENEMY_ARCHETYPE_META.balanced;
+  const eAttr = buildEnemyAttributes(eLv, enemySpec.archetype);
+  const ePowerMult = (isBoss ? 1.22 : 1.0) * (enemySpec.isTightDifficulty ? 1.15 : 1.0);
+  const eDefMult = enemySpec.isTightDifficulty ? 1.12 : 1.0;
   const enemy = {
     name: enemySpec.name,
     level: eLv,
@@ -3456,10 +3707,13 @@ function simulatePartyCombat(saveData, enemySpec, isBoss = false) {
     isBoss,
     hp: eMaxHp,
     maxHp: eMaxHp,
-    atk: Math.round((11 + eLv * 3.1) * (isBoss ? 1.22 : 1.0) * (enemySpec.isTightDifficulty ? 1.15 : 1.0)),
-    mag: Math.round((10 + eLv * 3.0) * (isBoss ? 1.22 : 1.0) * (enemySpec.isTightDifficulty ? 1.15 : 1.0)),
-    agi: 8 + eLv * 2,
-    def: 4 + Math.round(eLv * 1.4 * (enemySpec.isTightDifficulty ? 1.12 : 1.0)),
+    attr: eAttr,
+    magicRate: archMeta.magicRate,
+    atk: Math.round(eAttr.str * ENEMY_POWER_FACTOR * ePowerMult),
+    mag: Math.round(eAttr.int * ENEMY_POWER_FACTOR * ePowerMult),
+    agi: eAttr.agi,
+    physDef: Math.round(eAttr.vit * ENEMY_DEF_FACTOR * eDefMult),
+    magDef: Math.round(eAttr.mnd * ENEMY_DEF_FACTOR * eDefMult),
   };
 
   const logs = [];
@@ -3532,8 +3786,6 @@ function simulatePartyCombat(saveData, enemySpec, isBoss = false) {
     // 味方ターン
     for (const unit of aliveAllies) {
       if (enemy.hp <= 0) break;
-      unit.sp = Math.min(unit.maxSp, unit.sp + unit.spRegen);
-      unit.mp = Math.min(unit.maxMp, unit.mp + unit.mpRegen);
 
       const fMeta = FORMATION_META[unit.formation] || FORMATION_META.middle;
       const injuredAlly = aliveAllies
@@ -3565,16 +3817,23 @@ function simulatePartyCombat(saveData, enemySpec, isBoss = false) {
         continue;
       }
 
-      const atkSkills = unit.skills.filter((s) => s.category !== 'support');
+      // スキル：武器の区分に合うものだけ使える（支援スキルは上の回復処理で武器を問わず使う）
+      // SP・MPは宿でしか回復しないため、その日の残り依頼数に応じて温存する
+      const atkSkills = unit.skills.filter(
+        (sk) => getSkillType(sk) !== 'support' && isSkillUsableWithWeapon(sk, unit.weaponType)
+      );
       let chosenSkill = null;
-      const conserveLimit = unit.stance === 'conserve' || tactics.priority === 'conserve' ? 0.45 : tactics.conserveRatio || 0.15;
-      const preferSkill = unit.stance === 'aggressive' || tactics.priority === 'aggressive' ? 0.9 : 0.65;
+      const isAggressive = unit.stance === 'aggressive' || tactics.priority === 'aggressive';
+      const isConserve = unit.stance === 'conserve' || tactics.priority === 'conserve';
+      const perMission = isAggressive ? 0 : isConserve ? RESERVE_PER_MISSION.conserve : RESERVE_PER_MISSION.balanced;
+      const reserveFrac = Math.min(0.9, perMission * laterMissions) * (isBoss ? RESERVE_BOSS_MULT : 1);
+      const preferSkill = isAggressive ? 0.95 : 0.8;
 
       if (atkSkills.length > 0 && Math.random() < preferSkill) {
         for (const sk of atkSkills) {
-          const curRes = sk.resourceType === 'mp' ? unit.mp : unit.sp;
-          const maxRes = sk.resourceType === 'mp' ? unit.maxMp : unit.maxSp;
-          if (curRes >= sk.cost && (curRes - sk.cost) / Math.max(1, maxRes) >= conserveLimit * 0.5) {
+          const resKey = sk.resourceType === 'mp' ? 'mp' : 'sp';
+          const maxRes = resKey === 'mp' ? unit.maxMp : unit.maxSp;
+          if (unit[resKey] >= sk.cost && unit[resKey] - sk.cost >= maxRes * reserveFrac) {
             chosenSkill = sk;
             break;
           }
@@ -3585,6 +3844,7 @@ function simulatePartyCombat(saveData, enemySpec, isBoss = false) {
       let actionLabel = '通常攻撃';
       let chatActionTitle = `${unit.name}の攻撃！`;
       let isMagic = false;
+      const powerMult = unit.isPlayer ? condPowerMult : 1;
 
       if (chosenSkill) {
         if (chosenSkill.resourceType === 'mp') {
@@ -3594,22 +3854,39 @@ function simulatePartyCombat(saveData, enemySpec, isBoss = false) {
           unit.sp -= chosenSkill.cost;
           if (unit.isPlayer) tracker.physicalSkillsUsed = (tracker.physicalSkillsUsed || 0) + 1;
         }
-        isMagic = chosenSkill.category === 'magic';
-        const baseStat = isMagic ? unit.attr.int * 1.45 + unit.attr.mnd * 0.4 : unit.attr.str * 1.4 + unit.attr.agi * 0.35;
+        isMagic = getSkillType(chosenSkill) === 'magic';
+        // 物理は筋力、魔法は知力。相手の耐久（物理）・精神（魔法）で軽減
+        const baseStat = (isMagic ? unit.attr.int : unit.attr.str) * SKILL_STAT_FACTOR;
         const formMult = isMagic ? fMeta.rangedMult : fMeta.meleeMult;
         const buffMult =
           isMagic && dailyBuff === 'magic_boost' ? 1.12 : !isMagic && dailyBuff === 'phys_boost' ? 1.12 : 1.0;
-        rawDmg = Math.max(4, Math.round((baseStat * (chosenSkill.powerMultiplier || 1.4) * formMult * buffMult) - enemy.def * 0.6));
+        const def = isMagic ? enemy.magDef : enemy.physDef;
+        rawDmg = Math.max(
+          4,
+          Math.round(baseStat * (chosenSkill.powerMultiplier || 1.4) * formMult * buffMult * powerMult - def)
+        );
         actionLabel = `《${chosenSkill.name}》`;
         chatActionTitle = `${unit.name}の《${chosenSkill.name}》！`;
       } else {
-        const useMagBasic = unit.attr.int > unit.attr.str * 1.3;
-        isMagic = useMagBasic;
-        const baseStat = useMagBasic ? unit.attr.int * 1.2 : unit.attr.str * 1.25;
-        const formMult = useMagBasic ? fMeta.rangedMult : fMeta.meleeMult;
-        rawDmg = Math.max(3, Math.round(baseStat * formMult - enemy.def * 0.65));
-        actionLabel = useMagBasic ? '魔力弾' : '武器攻撃';
-        chatActionTitle = `${unit.name}の${useMagBasic ? '魔力弾' : '攻撃'}！`;
+        // 通常攻撃：武器の区分で物理か魔法かが決まる。SP（魔法はMP）を1使い、尽きていれば威力半減
+        isMagic = unit.weaponType === 'magic';
+        const resKey = isMagic ? 'mp' : 'sp';
+        const exhausted = unit[resKey] < NORMAL_ATTACK_COST;
+        if (!exhausted) unit[resKey] -= NORMAL_ATTACK_COST;
+        const baseStat = (isMagic ? unit.attr.int : unit.attr.str) * NORMAL_STAT_FACTOR;
+        const formMult = isMagic ? fMeta.rangedMult : fMeta.meleeMult;
+        const def = isMagic ? enemy.magDef : enemy.physDef;
+        rawDmg = Math.max(
+          2,
+          Math.round(baseStat * formMult * powerMult * (exhausted ? EXHAUSTED_POWER_MULT : 1) - def)
+        );
+        const attackName = isMagic ? '魔力弾' : '武器攻撃';
+        const resLabel = isMagic ? 'MP' : 'SP';
+        actionLabel = exhausted ? `${resLabel}切れの${attackName}` : attackName;
+        chatActionTitle = exhausted
+          ? `${unit.name}の${attackName}！（${resLabel}切れ：威力半減）`
+          : `${unit.name}の${isMagic ? '魔力弾' : '攻撃'}！`;
+        if (exhausted) tracker.exhaustedAttacks = (tracker.exhaustedAttacks || 0) + 1;
       }
 
       const critChance = 0.08 + unit.attr.luk * 0.004 + (unit.isPlayer ? moodCrit * 0.01 : 0) + (dailyBuff === 'ambush_edge' ? 0.12 : 0);
@@ -3652,7 +3929,10 @@ function simulatePartyCombat(saveData, enemySpec, isBoss = false) {
       }
 
       if (enemy.hp > 0 && !unit.isPlayer && unit.trust >= 150 && Math.random() < 0.25 + fMeta.comboBonus) {
-        const followDmg = Math.max(3, Math.round(playerUnit.attr.str * 0.7 + playerUnit.attr.agi * 0.4));
+        const followDmg =
+          playerUnit.weaponType === 'magic'
+            ? Math.max(3, Math.round(playerUnit.attr.int * 0.8 - enemy.magDef))
+            : Math.max(3, Math.round(playerUnit.attr.str * 0.7 + playerUnit.attr.agi * 0.4 - enemy.physDef));
         enemy.hp = Math.max(0, enemy.hp - followDmg);
         keyMoments.push(`${unit.name}と${playerUnit.name}の連携追撃`);
         logs.push(`　↳ 【連携追撃】${playerUnit.name}が息を合わせて斬り込み ${followDmg} 追加ダメージ！`);
@@ -3708,7 +3988,7 @@ function simulatePartyCombat(saveData, enemySpec, isBoss = false) {
       }
     }
 
-    const useEnemyMag = enemy.archetype === 'caster' && Math.random() < 0.65;
+    const useEnemyMag = Math.random() < enemy.magicRate;
     pushChat({
       type: 'narration',
       text: `${enemy.name}の${useEnemyMag ? '魔導攻撃' : '攻撃'}！`,
@@ -3865,11 +4145,11 @@ function generateRandomDroppedEquipment(level, isBoss = false) {
 
   const rMeta = EQUIPMENT_RARITY_META[rarity];
   const power = Math.max(2, Math.round((3 + level * 1.9) * rMeta.mult * (0.9 + Math.random() * 0.25)));
-  const stats = { str: 0, vit: 0, agi: 0, int: 0, mnd: 0, luk: 0 };
+  let stats = { str: 0, vit: 0, agi: 0, int: 0, mnd: 0, luk: 0 };
+  const weaponType = slot === 'weapon' ? (Math.random() < 0.5 ? 'magic' : 'physical') : null;
 
   if (slot === 'weapon') {
-    stats.str = Math.ceil(power * 0.6);
-    stats.agi = Math.floor(power * 0.4);
+    stats = weaponStats(weaponType, power);
   } else if (slot === 'armor') {
     stats.vit = Math.ceil(power * 0.6);
     stats.mnd = Math.floor(power * 0.4);
@@ -3880,7 +4160,7 @@ function generateRandomDroppedEquipment(level, isBoss = false) {
 
   const prefixes = ['古王国の', '深淵の', '疾風の', '銀狼の', '星詠みの', '竜脈の', '紅蓮の'];
   const namesBySlot = {
-    weapon: ['戦剣', '細剣', '魔導杖', '短槍', '戦斧'],
+    weapon: weaponType === 'magic' ? ['魔導杖', '魔導書', '錫杖', '宝珠'] : ['戦剣', '細剣', '短槍', '戦斧'],
     armor: ['胸当て', '旅マント', '鎖帷子', '法衣', '革鎧'],
     accessory: ['腕輪', '指輪', '護符', '首飾り', '聖印'],
   };
@@ -3889,6 +4169,7 @@ function generateRandomDroppedEquipment(level, isBoss = false) {
     uid: `eq_drop_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     name: `${pickRandom(prefixes)}${pickRandom(namesBySlot[slot])}`,
     slot,
+    ...(weaponType ? { weaponType } : {}),
     rarity,
     enhanceLevel: 0,
     enhanceBonusRatio: 0,
@@ -3940,6 +4221,7 @@ export default function App() {
   const [createName, setCreateName] = useState('アレン');
   const [createGender, setCreateGender] = useState('male');
   const [createPortrait, setCreatePortrait] = useState('');
+  const [createStyle, setCreateStyle] = useState('physical');
   const [isEditingPortrait, setIsEditingPortrait] = useState(false);
   const [createGoal, setCreateGoal] = useState('辺境から名を上げ、いつか自分だけの酒場兼ギルド支部を構える');
   const [createStrategy, setCreateStrategy] = useState('敏捷と剣技を磨き、仲間の隊列と引き際を見極めて堅実に生き延びる');
@@ -4067,17 +4349,8 @@ export default function App() {
     const maxSp = Math.round((35 + (baseAttr.str + baseAttr.agi) * 1.4) * analysis.mults.sp);
     const maxMp = Math.round((30 + (baseAttr.int + baseAttr.mnd) * 1.5) * analysis.mults.mp);
 
-    const starterWeapon = {
-      uid: 'eq_start_w',
-      name: 'ギルド支給の鉄剣',
-      slot: 'weapon',
-      rarity: 'common',
-      enhanceLevel: 0,
-      enhanceBonusRatio: 0,
-      stats: { str: 3, vit: 0, agi: 1, int: 0, mnd: 0, luk: 0 },
-      passive: null,
-      baseValue: 1500,
-    };
+    // 選んだ系統（物理系／魔法系）に合わせた初期武器
+    const starterWeapon = { ...buildStarterWeapon(createStyle, 1), uid: 'eq_start_w' };
     const starterArmor = {
       uid: 'eq_start_a',
       name: '旅人の革鎧',
@@ -4100,6 +4373,7 @@ export default function App() {
         gender: createGender,
         firstPerson: createGender === 'male' ? '俺' : '私',
         portrait: createPortrait || pickPortrait(createGender, null),
+        combatStyle: createStyle,
         formation: 'middle',
         stance: 'balanced',
         freeText: {
@@ -4166,30 +4440,7 @@ export default function App() {
       inventoryEquipments: [],
       lootBag: [],
       skills: {
-        active: [
-          {
-            id: 'sk_init_slash',
-            name: '疾風斬り',
-            category: 'physical',
-            resourceType: 'sp',
-            cost: 10,
-            powerMultiplier: 1.45,
-            hitBonus: 12,
-            masteryLevel: 1,
-            description: 'SPを10消費して素早く踏み込み、威力1.45倍の斬撃を放つ基本剣技。',
-          },
-          {
-            id: 'sk_init_bolt',
-            name: '魔導の光矢',
-            category: 'magic',
-            resourceType: 'mp',
-            cost: 10,
-            powerMultiplier: 1.5,
-            hitBonus: 15,
-            masteryLevel: 1,
-            description: 'MPを10消費して魔力の矢を放ち、威力1.50倍の魔法ダメージを与える。',
-          },
-        ],
+        active: STARTER_ACTIVE_SKILLS[createStyle].map((sk) => ({ ...sk })),
         passive: [
           {
             id: 'sk_init_pas_vigil',
@@ -4200,7 +4451,7 @@ export default function App() {
             description: '装備中、敏捷と幸運がそれぞれ +2 上昇する。',
           },
         ],
-        equippedActiveIds: ['sk_init_slash', 'sk_init_bolt'],
+        equippedActiveIds: STARTER_ACTIVE_SKILLS[createStyle].map((sk) => sk.id),
         equippedPassiveIds: ['sk_init_pas_vigil'],
       },
       party: [],
@@ -4284,15 +4535,16 @@ export default function App() {
 
       const pAfter = sim.alliesAfter[0];
       nextSave.status.resources.hp.current = pAfter.hp;
-      nextSave.status.resources.sp.current = Math.min(pAfter.maxSp, pAfter.sp + Math.round(pAfter.maxSp * 0.12));
-      nextSave.status.resources.mp.current = Math.min(pAfter.maxMp, pAfter.mp + Math.round(pAfter.maxMp * 0.12));
+      // SP・MPは戦闘後も回復しない（宿での休息とレベルアップのみ）
+      nextSave.status.resources.sp.current = Math.max(0, pAfter.sp);
+      nextSave.status.resources.mp.current = Math.max(0, pAfter.mp);
 
       nextSave.party.forEach((m) => {
         const mAfter = sim.alliesAfter.find((a) => a.id === m.id);
         if (mAfter) {
           m.resources.hp.current = Math.max(1, mAfter.hp);
-          m.resources.sp.current = Math.min(mAfter.maxSp, mAfter.sp + Math.round(mAfter.maxSp * 0.12));
-          m.resources.mp.current = Math.min(mAfter.maxMp, mAfter.mp + Math.round(mAfter.maxMp * 0.12));
+          m.resources.sp.current = Math.max(0, mAfter.sp);
+          m.resources.mp.current = Math.max(0, mAfter.mp);
         }
       });
 
@@ -5595,6 +5847,31 @@ ${combatsText}
             </div>
 
             <div>
+              <label className="block text-xs font-bold text-amber-200 mb-1">戦い方の系統</label>
+              <div className="grid grid-cols-2 gap-2">
+                {[
+                  { id: 'physical', label: '物理系', desc: '剣で戦う。筋力で攻め、SPを使う' },
+                  { id: 'magic', label: '魔法系', desc: '杖で戦う。知力で攻め、MPを使う' },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setCreateStyle(opt.id)}
+                    aria-pressed={createStyle === opt.id}
+                    className={`py-2 px-2 rounded-lg text-left border transition ${
+                      createStyle === opt.id
+                        ? `${ATTACK_TYPE_META[opt.id].badge} border-2`
+                        : 'bg-slate-950 border-slate-700 text-slate-400'
+                    }`}
+                  >
+                    <span className="block text-xs font-extrabold">{opt.label}</span>
+                    <span className="block text-[10px] mt-0.5 opacity-80">{opt.desc}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
               <label className="block text-xs font-bold text-amber-200 mb-1">顔グラフィック（選ばなければランダム）</label>
               <PortraitPicker gender={createGender} value={createPortrait} onChange={setCreatePortrait} name={createName} />
             </div>
@@ -5777,6 +6054,18 @@ ${combatsText}
           <span className={`px-1.5 py-0.5 rounded border text-[9px] font-extrabold ${rMeta.badge}`}>
             {rMeta.label}
           </span>
+          {eq.slot === 'weapon' && (
+            <span
+              className={`px-1.5 py-0.5 rounded border text-[9px] font-extrabold ${ATTACK_TYPE_META[getWeaponType(eq)].badge}`}
+            >
+              {ATTACK_TYPE_META[getWeaponType(eq)].label}武器（{ATTACK_TYPE_META[getWeaponType(eq)].resourceLabel}を使う）
+            </span>
+          )}
+          {eq.slot === 'armor' && (
+            <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300 text-[9px] font-bold">
+              物理防御+{Math.round((eq.stats?.vit || 0) * mult)}／魔法防御+{Math.round((eq.stats?.mnd || 0) * mult)}
+            </span>
+          )}
           {enhLv > 0 && (
             <span className="px-1.5 py-0.5 rounded bg-amber-950/90 border border-amber-400/50 text-amber-300 text-[9px] font-mono font-bold">
               鍛錬+{enhLv}（性能+{Math.round(enhRatio * 100)}%）
@@ -6237,6 +6526,7 @@ ${combatsText}
                             <div className="text-[10px] text-slate-400">
                               達成条件：{sm.clearCondition}
                             </div>
+                            <EnemyHint mission={sm} />
                             <div className="flex items-center justify-between pt-1">
                               <span className="text-[11px] font-mono font-extrabold text-amber-300">
                                 報酬：{formatYen(sm.rewardYen)}（全{sm.steps?.length || 3}行程）
@@ -6301,6 +6591,7 @@ ${combatsText}
                               <div className="text-[10px] text-slate-400">
                                 達成条件：{pMission.clearCondition}
                               </div>
+                              <EnemyHint mission={pMission} />
 
                               <div className="flex items-center justify-between pt-1">
                                 <span className="text-[11px] font-mono font-extrabold text-amber-300">
@@ -6412,6 +6703,7 @@ ${combatsText}
                               <span className="text-slate-400">達成条件：</span>
                               <span>{m.clearCondition}</span>
                             </div>
+                            <EnemyHint mission={m} />
                             <div>
                               <span className="text-slate-400">行程ルート：</span>
                               <span>{(m.steps || []).map((s) => s.name.replace(/^第\d行程：/, '')).join(' → ')}</span>
@@ -6973,8 +7265,16 @@ ${combatsText}
                                 <span className="font-mono font-extrabold text-amber-300">{formatYen(tier.cost)}</span>
                               </div>
                               <p className="text-[11px] text-slate-300">{tier.desc}</p>
-                              <div className="flex justify-end">
+                              <div className="flex justify-end gap-2 flex-wrap">
+                                {(townSubTab === 'weapon'
+                                  ? [
+                                      { type: 'physical', label: '物理武器を依頼' },
+                                      { type: 'magic', label: '魔法武器を依頼' },
+                                    ]
+                                  : [{ type: null, label: '製作を依頼する' }]
+                                ).map((opt) => (
                                 <button
+                                  key={opt.label}
                                   type="button"
                                   disabled={!unlocked}
                                   onClick={() => {
@@ -6996,9 +7296,11 @@ ${combatsText}
                                     const powerBase = Math.round((4 + lv * 2.1 + targetCrafter.craftLevel * 2) * rMeta.mult);
                                     const stats = { str: 0, vit: 0, agi: 0, int: 0, mnd: 0, luk: 0 };
                                     if (townSubTab === 'weapon') {
-                                      stats.str = Math.ceil(powerBase * 0.6);
-                                      stats.agi = Math.floor(powerBase * 0.4);
-                                      if (tier.id === 'mythic') stats.int = Math.ceil(powerBase * 0.35);
+                                      Object.assign(stats, weaponStats(opt.type, powerBase));
+                                      if (tier.id === 'mythic') {
+                                        if (opt.type === 'magic') stats.agi = Math.ceil(powerBase * 0.35);
+                                        else stats.int = Math.ceil(powerBase * 0.35);
+                                      }
                                     } else if (townSubTab === 'armor') {
                                       stats.vit = Math.ceil(powerBase * 0.6);
                                       stats.mnd = Math.floor(powerBase * 0.4);
@@ -7012,7 +7314,9 @@ ${combatsText}
                                     const prefixes = ['蒼鋼の', '星詠みの', '竜鱗の', '王都銘・', '月光の'];
                                     const bases =
                                       townSubTab === 'weapon'
-                                        ? ['長剣', '戦槍', '魔導杖', '短剣']
+                                        ? opt.type === 'magic'
+                                          ? ['魔導杖', '魔導書', '錫杖', '宝珠']
+                                          : ['長剣', '戦槍', '短剣', '戦斧']
                                         : townSubTab === 'armor'
                                         ? ['胸当て', '旅装束', '重甲冑', '魔導外套']
                                         : ['護符', '指輪', '腕輪', '聖印'];
@@ -7021,6 +7325,7 @@ ${combatsText}
                                       uid: `eq_craft_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
                                       name: `${pickRandom(prefixes)}${pickRandom(bases)}`,
                                       slot: townSubTab,
+                                      ...(opt.type ? { weaponType: opt.type } : {}),
                                       rarity: tier.rarity,
                                       enhanceLevel: 0,
                                       enhanceBonusRatio: 0,
@@ -7056,8 +7361,9 @@ ${combatsText}
                                       : 'bg-slate-800 text-slate-500 cursor-not-allowed'
                                   }`}
                                 >
-                                  {unlocked ? '製作を依頼する' : `店主Lv.${tier.reqLv}で解放`}
+                                  {unlocked ? opt.label : `店主Lv.${tier.reqLv}で解放`}
                                 </button>
+                                ))}
                               </div>
                             </div>
                           );
@@ -7921,6 +8227,9 @@ ${combatsText}
                   const unitPassives = isPlayerSelected ? skills.passive : activeUnit.passiveSkills || [];
                   const eqActIds = isPlayerSelected ? skills.equippedActiveIds : activeUnit.equippedActiveIds || [];
                   const eqPasIds = isPlayerSelected ? skills.equippedPassiveIds : activeUnit.equippedPassiveIds || [];
+                  const unitWeapon = isPlayerSelected ? equipments.weapon : activeUnit.equipments?.weapon;
+                  const unitWeaponType = getWeaponType(unitWeapon);
+                  const weaponMeta = ATTACK_TYPE_META[unitWeaponType];
 
                   const handleToggleSkillEquip = (kind, skillId) => {
                     const nextSave = safeClone(saveData);
@@ -7956,8 +8265,17 @@ ${combatsText}
                         <h3 className="font-extrabold text-amber-200">
                           アクティブスキル（装備中 {eqActIds.length}/2）
                         </h3>
+                        <div className="flex items-center gap-1.5 flex-wrap text-[10px] text-slate-400">
+                          <span>武器：{unitWeapon?.name || '素手'}</span>
+                          <span className={`px-1.5 py-0.5 rounded border font-extrabold ${weaponMeta.badge}`}>
+                            {weaponMeta.label}（{weaponMeta.resourceLabel}を使う）
+                          </span>
+                          <span>— {weaponMeta.label}スキルと支援スキルが使えます</span>
+                        </div>
                         {unitActives.map((sk) => {
                           const isEq = eqActIds.includes(sk.id);
+                          const skType = getSkillType(sk);
+                          const usable = isSkillUsableWithWeapon(sk, unitWeaponType);
                           return (
                             <div
                               key={sk.id}
@@ -7966,8 +8284,24 @@ ${combatsText}
                               }`}
                             >
                               <div className="flex items-center justify-between gap-2">
-                                <span className="font-extrabold text-slate-100">{sk.name}</span>
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                                  <span className={`font-extrabold ${usable ? 'text-slate-100' : 'text-slate-500'}`}>{sk.name}</span>
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded border text-[9px] font-extrabold ${
+                                      skType === 'support'
+                                        ? 'bg-emerald-950 border-emerald-400/50 text-emerald-200'
+                                        : ATTACK_TYPE_META[skType].badge
+                                    }`}
+                                  >
+                                    {skType === 'support' ? '支援' : ATTACK_TYPE_META[skType].label}
+                                  </span>
+                                  {!usable && (
+                                    <span className="px-1.5 py-0.5 rounded border border-rose-500/50 bg-rose-950 text-rose-200 text-[9px] font-extrabold">
+                                      無効（武器が{ATTACK_TYPE_META[skType].label}ではない）
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
                                   <span className="text-[10px] font-mono text-sky-300">
                                     消費 {sk.resourceType.toUpperCase()} {sk.cost}
                                   </span>
