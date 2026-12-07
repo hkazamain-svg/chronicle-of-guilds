@@ -528,7 +528,7 @@ const GEMINI_TIMEOUT_MS = 90000; // 夜の物語など長文の上限
 const GEMINI_LIST_TIMEOUT_MS = 20000; // モデル一覧の取得
 const GEMINI_SHORT_TIMEOUT_MS = 30000; // 接続テスト・会話劇など短い生成
 // 画面に表示する版。ブラウザが古い版を表示していないか確認するために使う
-const APP_BUILD = '2026-12-07 #15';
+const APP_BUILD = '2026-12-07 #16';
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
@@ -2465,7 +2465,7 @@ function createInitialTownNpcs() {
       },
       craftLevel: 1,
       craftExp: 0,
-      nextCraftExp: 4500,
+      nextCraftExp: craftExpToNext(1),
       affection: 120,
       trust: 40,
       memoryLog: ['王都の工房で腕を磨いたベテラン鍛冶師。'],
@@ -2487,7 +2487,7 @@ function createInitialTownNpcs() {
       },
       craftLevel: 1,
       craftExp: 0,
-      nextCraftExp: 4500,
+      nextCraftExp: craftExpToNext(1),
       affection: 130,
       trust: 40,
       memoryLog: ['ギルド御用達の防具工房を一人で切り盛りしている。'],
@@ -2509,7 +2509,7 @@ function createInitialTownNpcs() {
       },
       craftLevel: 1,
       craftExp: 0,
-      nextCraftExp: 4500,
+      nextCraftExp: craftExpToNext(1),
       affection: 110,
       trust: 30,
       memoryLog: ['城塞都市の旧市街に私設の宝飾鑑定サロンを構えている。'],
@@ -2772,7 +2772,17 @@ function missionRewards(enemyLevel, difficulty, worldMult = 1.0) {
 
 // 次のレベルまでの経験値：緩やかに伸ばし、Lv50前後まで届くようにする
 function expToNextLevel(level) {
-  return 100 + 50 * (Math.max(1, level) - 1);
+  return 200 + 100 * (Math.max(1, level) - 1);
+}
+
+// 店主の次のLvまでの経験値：Lv1で9,000、以後1.45倍ずつ
+function craftExpToNext(craftLevel) {
+  return Math.round(9000 * 1.45 ** (Math.max(1, craftLevel) - 1));
+}
+
+// 鍛錬強化の費用（現在の強化値ごと）
+function enhanceCost(curEnh) {
+  return (2200 + curEnh * 1800) * 3;
 }
 
 // 依頼テンプレートにランク・難易度に応じた敵レベルと報酬を当てはめる
@@ -3427,6 +3437,10 @@ function sanitizeSaveData(raw) {
         g.contribution = CONTRIB_PER_RANK - 1;
       }
     }
+  });
+  // 店主の次のLvまでの経験値を新しい計算に合わせる
+  (cloned.npcs || []).forEach((n) => {
+    if (typeof n.craftLevel === 'number') n.nextCraftExp = craftExpToNext(n.craftLevel);
   });
   // 経験値の必要量を新しい曲線に合わせる
   if (cloned.status) {
@@ -4836,7 +4850,7 @@ export default function App() {
       status: {
         level: 1,
         exp: 0,
-        nextLevelExp: 100,
+        nextLevelExp: expToNextLevel(1),
         condition: 'good',
         mood: 'calm',
         attributes: baseAttr,
@@ -7705,7 +7719,7 @@ ${combatsText}
               {townSubTab !== 'tavern' && (() => {
                 const crafter = npcs.find((n) => n.specialtySlot === townSubTab) || npcs[0];
                 const slotMeta = EQUIPMENT_SLOT_META[townSubTab] || EQUIPMENT_SLOT_META.weapon;
-                const expPct = Math.min(100, Math.round(((crafter.craftExp || 0) / Math.max(1, crafter.nextCraftExp || 4500)) * 100));
+                const expPct = Math.min(100, Math.round(((crafter.craftExp || 0) / Math.max(1, crafter.nextCraftExp || craftExpToNext(1))) * 100));
 
                 const getLootTargetSlot = (lootDef) => {
                   if (!lootDef) return 'accessory';
@@ -7741,7 +7755,7 @@ ${combatsText}
                     targetCrafter.craftExp -= targetCrafter.nextCraftExp;
                     targetCrafter.craftLevel += 1;
                     rankUps.push(targetCrafter.craftLevel);
-                    targetCrafter.nextCraftExp = Math.round(targetCrafter.nextCraftExp * 1.45);
+                    targetCrafter.nextCraftExp = craftExpToNext(targetCrafter.craftLevel);
                     popups.push({
                       title: '職人ランクアップ！',
                       bullets: [
@@ -8133,7 +8147,7 @@ ${combatsText}
                             {equippedTargets.map(({ ownerId, ownerName, eq }) => {
                               const curEnh = eq.enhanceLevel || 0;
                               const maxEnh = crafter.craftLevel * 2;
-                              const enhCost = 2200 + curEnh * 1800;
+                              const enhCost = enhanceCost(curEnh);
                               const canEnh = curEnh < maxEnh;
                               return (
                                 <div
