@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 // portraits/ フォルダの画像一覧（ビルド時に scripts/portraits_manifest.js が生成）
 import PORTRAIT_MANIFEST from './portraits.generated.json';
+// 物語の下書き（story/story_draft.xlsx から scripts/import_story.py で生成）
+import STORY from './story.generated.json';
 
 // ============================================================================
 // 1. マスターデータ・世界観定義（中世ヨーロッパ風ファンタジー・日本円基準）
@@ -458,20 +460,23 @@ function rollDropLoot(isBoss = false) {
   return LOOT_MASTER[pickRandom(NORMAL_LOOT_KEYS)];
 }
 
+// セーブは本体＋予備1か所に書く（以前は7か所に書いていたため、データが増えると重かった）。
+// 読み込みは古い保存先も含めて順に試す
+let legacyBackupsCleared = false;
 function persistAllBackups(data) {
   try {
     const serialized = JSON.stringify(data);
     localStorage.setItem(SAVE_KEY, serialized);
-    BACKUP_KEYS.forEach((k) => localStorage.setItem(k, serialized));
-    try {
-      sessionStorage.setItem(SAVE_KEY, serialized);
-    } catch (_e) {
-      // ignore sessionStorage error
-    }
-    try {
-      window.name = `COG_SAVE::${serialized}`;
-    } catch (_e) {
-      // ignore window.name error
+    localStorage.setItem(BACKUP_KEYS[0], serialized);
+    if (!legacyBackupsCleared) {
+      legacyBackupsCleared = true;
+      BACKUP_KEYS.slice(1).forEach((k) => localStorage.removeItem(k));
+      try {
+        sessionStorage.removeItem(SAVE_KEY);
+        if (typeof window.name === 'string' && window.name.startsWith('COG_SAVE::')) window.name = '';
+      } catch (_e) {
+        // ignore
+      }
     }
   } catch (_err) {
     // ストレージ容量制限時は無視
@@ -528,7 +533,7 @@ const GEMINI_TIMEOUT_MS = 90000; // 夜の物語など長文の上限
 const GEMINI_LIST_TIMEOUT_MS = 20000; // モデル一覧の取得
 const GEMINI_SHORT_TIMEOUT_MS = 30000; // 接続テスト・会話劇など短い生成
 // 画面に表示する版。ブラウザが古い版を表示していないか確認するために使う
-const APP_BUILD = '2026-12-07 #16';
+const APP_BUILD = '2026-12-08 #17';
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
@@ -831,8 +836,9 @@ async function requestGeminiWithModelRecovery(prompt, responseSchema, settings, 
   }
 }
 
-async function callGeminiWithFallback(prompt, responseSchema, fallbackFn) {
+async function callGeminiWithFallback(rawPrompt, responseSchema, fallbackFn) {
   const settings = loadAiSettings();
+  const prompt = withWorldBible(rawPrompt);
   const startedAt = Date.now();
   const elapsed = () => `${((Date.now() - startedAt) / 1000).toFixed(1)}秒`;
   try {
@@ -1402,6 +1408,7 @@ const SCENE_KIND_META = {
   step: { label: '行程の現地イベント', min: 2, max: 4 },
   complete: { label: '依頼の決着・帰還', min: 3, max: 6 },
   shop: { label: '店での取引', min: 1, max: 2 },
+  story: { label: '物語の出来事', min: 3, max: 6 },
 };
 
 // 登場人物1人分：name / roleTag（表示用の役割）/ firstPerson / profile（AIに渡す人物像）
@@ -1456,11 +1463,17 @@ function buildCoreCast(saveData) {
 
 function castFromGuildMaster(guildId) {
   const g = GUILD_META[guildId] || GUILD_META.subjugation;
+  const sn = STORY_NPC_BY_GUILD_MASTER[guildId];
   return {
     name: g.master.name,
     roleTag: `${g.short}ギルド長`,
-    firstPerson: '',
-    profile: `${g.master.title}。${g.name}の長。人柄が分かる口癖：「${g.master.greeting}」`,
+    firstPerson: sn?.firstPerson || '',
+    profile: [
+      `${g.master.title}。${g.name}の長。人柄が分かる口癖：「${g.master.greeting}」`,
+      sn ? `性別：${sn.gender === 'male' ? '男性' : '女性'}・年齢：${sn.age}／性格：${sn.personality}／人生の目的：${sn.lifeGoal}` : '',
+    ]
+      .filter(Boolean)
+      .join('／'),
   };
 }
 
@@ -1574,7 +1587,7 @@ async function generateSceneDialogue(spec) {
   const settings = loadAiSettings();
   const startedAt = Date.now();
   const elapsed = () => `${((Date.now() - startedAt) / 1000).toFixed(1)}秒`;
-  const prompt = buildScenePrompt(spec);
+  const prompt = withWorldBible(buildScenePrompt(spec));
   const schema = buildSceneSchema(spec.cast);
   let model = await resolveDialogueModel(settings);
   try {
@@ -1635,6 +1648,36 @@ function SceneGatedButton({ scene, onClick, label, className }) {
     >
       {!loading ? label : canSkip ? '会話を飛ばして進む' : '会話を紡いでいます…'}
     </button>
+  );
+}
+
+// 物語の会話の1行（顔つき）
+function StoryLine({ line, portrait, isPlayer }) {
+  return (
+    <div className={`flex items-start gap-2 ${isPlayer ? 'flex-row-reverse' : ''}`}>
+      <Portrait src={portrait} name={line.speaker} size="sm" />
+      <div
+        className={`flex-1 min-w-0 border rounded-xl p-2.5 text-xs ${
+          isPlayer ? 'bg-amber-950/40 border-amber-500/30' : 'bg-slate-950/90 border-slate-800'
+        }`}
+      >
+        <div className="text-[10px] font-extrabold text-amber-300 mb-1">{line.speaker}</div>
+        <p className="text-slate-200 leading-relaxed">「{line.text}」</p>
+      </div>
+    </div>
+  );
+}
+
+function StoryLoading({ text }) {
+  return (
+    <div className="bg-slate-950/90 border border-slate-800 rounded-xl px-3 py-2.5 flex items-center gap-2 text-[11px] text-slate-400">
+      <span className="flex gap-1" aria-hidden="true">
+        <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-bounce" />
+        <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-bounce [animation-delay:150ms]" />
+        <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-bounce [animation-delay:300ms]" />
+      </span>
+      <span>{text}</span>
+    </div>
   );
 }
 
@@ -1767,6 +1810,7 @@ function buildAcceptSceneSpec(saveData, mission, steps) {
       `主な標的：${mission.enemyName || '不明'}`,
       core.length === 1 ? '主人公は単独で挑む' : `同行する仲間：${core.slice(1).map((c) => c.name).join('、')}`,
       ...(saveData.escortCompanion ? [`${saveData.escortCompanion.name}は戦闘に参加しない1回限りの同行者`] : []),
+      ...(mission.storyFacts || []),
     ],
     direction: isPersonal
       ? '依頼人が抱える事情と覚悟がにじむ密談。仲間は自分の専門やコネを踏まえて意気込みや懸念を口にする。'
@@ -1882,6 +1926,523 @@ function buildShopSceneSpec(saveData, shopkeeper, slot, deal, rankUps) {
     direction: `${SHOP_DIRECTIONS[deal.kind] || SHOP_DIRECTIONS.craft}店主の専門や人生の目的がにじむように。`,
     previousLines: [],
   };
+}
+
+// ============================================================================
+// 3.6 物語（世界設定・鍵となる人物・場所・章）
+// 人物や場所の設定は story.generated.json（変わらない部分）、
+// 関わりの記録はセーブの saveData.story（変わる部分）に分けて持つ
+// ============================================================================
+const STORY_NPCS = STORY.npcs || [];
+const STORY_NPC_BY_ID = Object.fromEntries(STORY_NPCS.map((n) => [n.id, n]));
+const STORY_PLACES = STORY.places || [];
+const STORY_PLACE_BY_ID = Object.fromEntries(STORY_PLACES.map((p) => [p.id, p]));
+const STORY_PLACE_BY_INN = Object.fromEntries(STORY_PLACES.filter((p) => p.innId).map((p) => [p.innId, p]));
+const STORY_CHAPTERS = STORY.chapters || [];
+const STORY_NPC_BY_GUILD_MASTER = Object.fromEntries(
+  STORY_NPCS.filter((n) => n.guildMasterOf).map((n) => [n.guildMasterOf, n])
+);
+
+// すべてのAIへの指示に添える世界設定書
+const WORLD_BIBLE_TEXT = (STORY.world || []).map((w) => `【${w.heading}】${w.text}`).join('\n');
+// 今の章の空気（App が saveData に合わせて更新する）
+let storyContextNote = '';
+function setStoryContextNote(note) {
+  storyContextNote = note || '';
+}
+function withWorldBible(prompt) {
+  if (!WORLD_BIBLE_TEXT) return prompt;
+  return `【この物語の世界設定（必ず守る）】\n${WORLD_BIBLE_TEXT}\n${storyContextNote ? `【今の物語の状況】${storyContextNote}\n` : ''}\n${prompt}`;
+}
+
+// 関係の段階：0=未対面、1〜6=出会い・顔見知り・打ち解ける・悩み・個人の依頼・結末
+const STORY_STAGE_LABELS = ['未対面', '出会い', '顔見知り', '打ち解ける', '悩み', '個人の依頼', '結末'];
+// その段階に上がるのに必要な好感度（2〜5段階目。6段階目は個人の依頼の達成で上がる）
+const STORY_STAGE_THRESHOLDS = { 2: 100, 3: 250, 4: 400, 5: 550 };
+const STORY_FATE_LABELS = { alive: '', retired: '引退', left: '町を去った', dead: '故人', enemy: '敵対' };
+
+function createStoryState() {
+  return { version: 1, chapter: 1, chapterStartMissions: 0, beatsDone: {}, flags: {}, npcs: {}, missions: [], log: [] };
+}
+
+// 物語の人物の今の状態。既存の店主（ガリック等）の好感度はゲーム側の値を使う
+function storyNpcState(save, id) {
+  const npc = STORY_NPC_BY_ID[id];
+  const st = save?.story?.npcs?.[id] || {};
+  const gameNpc = npc?.gameNpcId ? (save?.npcs || []).find((x) => x.id === npc.gameNpcId) : null;
+  const baseAffection = npc?.guildMasterOf ? 60 : 0;
+  return {
+    stage: st.stage || 0,
+    topicStage: st.topicStage || 0,
+    affection: gameNpc ? gameNpc.affection || 0 : typeof st.affection === 'number' ? st.affection : baseAffection,
+    memory: st.memory || '',
+    fate: st.fate || 'alive',
+    lastTalkDay: st.lastTalkDay || 0,
+    talks: st.talks || 0,
+  };
+}
+
+// 物語の人物の状態を書き換える（nextSave を直接変更）
+function updateStoryNpc(nextSave, id, patch) {
+  if (!nextSave.story) nextSave.story = createStoryState();
+  const npc = STORY_NPC_BY_ID[id];
+  const cur = { ...(nextSave.story.npcs[id] || {}) };
+  const next = { ...cur, ...patch };
+  if (npc?.gameNpcId && typeof patch.affection === 'number') {
+    const gameNpc = (nextSave.npcs || []).find((x) => x.id === npc.gameNpcId);
+    if (gameNpc) gameNpc.affection = patch.affection;
+  }
+  nextSave.story.npcs[id] = next;
+  return next;
+}
+
+// 好感度に合わせて段階を上げる（1〜4段階目まで。5段階目は個人の依頼の発生と同時）。上がった段階の配列を返す
+function advanceStoryStage(nextSave, id) {
+  const st = storyNpcState(nextSave, id);
+  const raised = [];
+  let stage = Math.max(1, st.stage);
+  while (stage < 5 && st.affection >= (STORY_STAGE_THRESHOLDS[stage + 1] || Infinity)) {
+    stage += 1;
+    raised.push(stage);
+  }
+  updateStoryNpc(nextSave, id, { stage });
+  return raised;
+}
+
+// 日付と場所から決まる乱数（同じ日・同じ場所なら何度見ても同じ顔ぶれ）
+function seededRandom(seedText) {
+  let h = 2166136261;
+  for (let i = 0; i < seedText.length; i += 1) {
+    h ^= seedText.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return ((h >>> 0) % 100000) / 100000;
+}
+
+// その日の夜、その場所にいる物語の人物（最大3人）
+function storyNpcsAtPlace(save, placeId) {
+  const day = save?.worldState?.day || 1;
+  const chapter = STORY_CHAPTERS.find((c) => c.no === (save?.story?.chapter || 1));
+  return STORY_NPCS.filter((n) => n.placeIds.includes(placeId) && storyNpcState(save, n.id).fate === 'alive')
+    .map((n) => {
+      const base = n.placeIds[0] === placeId ? 0.6 : 0.4;
+      const bonus = chapter?.keyNpcIds?.includes(n.id) ? 0.2 : 0;
+      return { n, r: seededRandom(`${day}:${placeId}:${n.id}`), w: base + bonus };
+    })
+    .filter((x) => x.r < x.w)
+    .sort((a, b) => a.r - b.r)
+    .slice(0, 3)
+    .map((x) => x.n);
+}
+
+function storyPortrait(npc) {
+  return npc?.portraitFolder ? portraitFiles(npc.portraitFolder)[0] || null : null;
+}
+
+// 会話劇・出会いのAIに渡す人物像
+function castFromStoryNpc(npc, save) {
+  const st = storyNpcState(save, npc.id);
+  return {
+    name: npc.name,
+    roleTag: npc.role,
+    firstPerson: npc.firstPerson,
+    profile: [
+      `性別：${npc.gender === 'male' ? '男性' : '女性'}・年齢：${npc.age}`,
+      `性格：${npc.personality}`,
+      `口調の例：「${npc.speech}」`,
+      `人生の目的：${npc.lifeGoal}`,
+      `専門・コネ：${npc.specialty}`,
+      npc.connections ? `つながり：${npc.connections}` : '',
+      `主人公との関係：${STORY_STAGE_LABELS[st.stage]}（好感度${st.affection}/1000）`,
+      st.memory ? `これまでの思い出：${st.memory}` : '主人公とはまだほとんど面識がない',
+    ]
+      .filter(Boolean)
+      .join('／'),
+  };
+}
+
+// 宿での出会い：冒頭の会話と、主人公の3つの選択肢
+function buildEncounterOpeningPrompt(save, npc, place) {
+  const st = storyNpcState(save, npc.id);
+  const stage = Math.max(1, st.stage);
+  const topic = st.topicStage < stage ? npc.stages[stage - 1] : '';
+  const ws = sceneWorld(save);
+  const player = castFromPlayer(save);
+  const npcCast = castFromStoryNpc(npc, save);
+  return `中世ヨーロッパ風ファンタジーRPG「ギルド年代記」の、宿での一夜の会話を書いてください。
+【場所】${place.name}（${place.mood}）
+【時間・天候】${ws.day}日目の夜／${ws.weather.label}（${ws.weatherHint}）
+【主人公】${player.name}（一人称「${player.firstPerson}」）：${player.profile}
+【相手】${npcCast.name}（${npcCast.roleTag}・一人称「${npcCast.firstPerson}」）：${npcCast.profile}
+【二人の関係の段階】${STORY_STAGE_LABELS[stage]}
+${topic ? `【今夜の話題（この段階の出来事）】${topic}\n` : '【今夜の話題】これまでの関係を踏まえた、何気ない夜の語らい\n'}
+【書くこと】
+- atmosphere：宿の夜の情景を1文（40〜80文字）。
+- lines：会話の冒頭を2〜3行。主に${npc.name}が話す。1行40〜80文字、カギ括弧なし。speaker は「${npc.name}」か「${player.name}」。
+- choices：主人公の返し方を3つ。それぞれ text（主人公の言葉や行動、40文字以内）と tone（下の候補から1つ）。三つは違う方向にする（寄り添う・踏み込む・突き放す など）。
+- ${npc.name}の一人称と口調を守る。初対面なら名乗り合う。思い出があれば自然に触れる。`;
+}
+
+function encounterOpeningSchema(npc, player) {
+  return {
+    type: 'OBJECT',
+    properties: {
+      atmosphere: { type: 'STRING' },
+      lines: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: { speaker: { type: 'STRING', enum: [npc.name, player.name] }, text: { type: 'STRING' } },
+          required: ['speaker', 'text'],
+        },
+      },
+      choices: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            text: { type: 'STRING' },
+            tone: { type: 'STRING', enum: ['寄り添う', '励ます', '踏み込む', '率直に言う', 'からかう', '突き放す', '提案する'] },
+          },
+          required: ['text', 'tone'],
+        },
+      },
+    },
+    required: ['atmosphere', 'lines', 'choices'],
+  };
+}
+
+// 宿での出会い：選んだ返しに対する反応、好感度の変化、思い出の要約
+function buildEncounterReplyPrompt(save, npc, place, opening, choice) {
+  const st = storyNpcState(save, npc.id);
+  const player = castFromPlayer(save);
+  const npcCast = castFromStoryNpc(npc, save);
+  const convo = opening.lines.map((l) => `${l.speaker}「${l.text}」`).join(' ');
+  return `宿での会話の続きを書いてください。
+【場所】${place.name}
+【相手】${npcCast.name}（一人称「${npcCast.firstPerson}」）：${npcCast.profile}
+【ここまでの会話】${convo}
+【主人公（${player.name}）が選んだ返し】${choice.text}（${choice.tone}）
+【書くこと】
+- lines：この返しに対する${npc.name}の反応を2〜3行（主人公の短い言葉を挟んでもよい）。1行40〜80文字、カギ括弧なし。
+- affectionDelta：この返しで${npc.name}の好感度がどう動くか（-15〜+20の整数）。人物の性格と今の悩みに照らして判断する。お世辞が通じない人物もいる。
+- memory：${npc.name}が主人公について覚えていること全体の要約を、今夜の出来事を含めて120文字以内で書き直す。これまでの思い出：${st.memory || 'なし'}`;
+}
+
+function encounterReplySchema(npc, player) {
+  return {
+    type: 'OBJECT',
+    properties: {
+      lines: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: { speaker: { type: 'STRING', enum: [npc.name, player.name] }, text: { type: 'STRING' } },
+          required: ['speaker', 'text'],
+        },
+      },
+      affectionDelta: { type: 'INTEGER' },
+      memory: { type: 'STRING' },
+    },
+    required: ['lines', 'affectionDelta', 'memory'],
+  };
+}
+
+function cleanStoryLines(lines, allowed) {
+  return (Array.isArray(lines) ? lines : [])
+    .map((l) => ({
+      speaker: String(l?.speaker || '').trim(),
+      text: String(l?.text || '')
+        .trim()
+        .replace(/^[「『"]+|[」』"]+$/g, '')
+        .slice(0, 140),
+    }))
+    .filter((l) => allowed.includes(l.speaker) && l.text)
+    .slice(0, 4);
+}
+
+// 会話劇用モデルでJSONを生成する（混雑・無応答はメインモデルで1回だけ再挑戦）
+async function requestDialogueJSON(prompt, schema, label) {
+  const settings = loadAiSettings();
+  const startedAt = Date.now();
+  const elapsed = () => `${((Date.now() - startedAt) / 1000).toFixed(1)}秒`;
+  let model = await resolveDialogueModel(settings);
+  const full = withWorldBible(prompt);
+  try {
+    let res;
+    try {
+      res = await requestGeminiWithRetry(full, schema, { ...settings, model }, GEMINI_SHORT_TIMEOUT_MS);
+    } catch (err) {
+      if (!settings.apiKey) throw err;
+      if ((isTransientGeminiError(err) || isTimeoutGeminiError(err) || err?.httpStatus === 404) && model !== settings.model) {
+        model = settings.model;
+        res = await requestGemini(full, schema, { ...settings, model }, GEMINI_SHORT_TIMEOUT_MS);
+      } else {
+        throw err;
+      }
+    }
+    setAiStatus({ state: 'ok', message: `${label}・${settings.apiKey ? model : 'Canvas'}・${elapsed()}` });
+    return res;
+  } catch (err) {
+    const message = settings.apiKey ? describeAiError(err) : 'APIキー未設定';
+    setAiStatus({
+      state: settings.apiKey ? 'error' : 'nokey',
+      message: settings.apiKey ? `${label}：${message}（${model}・${elapsed()}）` : `APIキー未設定のため${label}を省略しました`,
+    });
+    throw new Error(message);
+  }
+}
+
+// ---- 章 ----
+function storyChapter(no) {
+  return STORY_CHAPTERS.find((c) => c.no === no) || null;
+}
+
+// 章が始まっているか：前の章を終えていて、指定ギルドがその章の帯にいること
+function isChapterOpen(save, no) {
+  const ch = storyChapter(no);
+  if (!ch || !ch.guildId) return Boolean(ch);
+  return rankTierIndex(save?.guilds?.[ch.guildId]?.rankIndex || 0) >= no - 1;
+}
+
+// 第1章の出来事（お試し版）。when(save, done) が真になったら物語パネルに出る
+const STORY_BEATS = {
+  1: [
+    {
+      id: 'c1_rina',
+      title: '同期のリナ',
+      placeId: 'P08',
+      castIds: ['N009', 'N005'],
+      when: () => true,
+      facts: [
+        '主人公と同じ頃に冒険者登録をした少女リナが、掲示板の前で同じ依頼に手を伸ばす',
+        'ギルド長バルザックが二人のやり取りを見ていて、新人に「三つの掟」を思い出させる',
+      ],
+      direction: '新人どうしの張り合いと、ギルドの活気。最後は好敵手として互いを意識する。',
+      meet: ['N009', 'N005'],
+    },
+    {
+      id: 'c1_harold',
+      title: '片腕の老冒険者',
+      placeId: 'P07',
+      castIds: ['N010', 'N004'],
+      when: (save, n) => n >= 2,
+      facts: [
+        '赤獅子亭の隅で、片腕の老冒険者ハロルドが主人公の戦い方の無謀さを指摘する',
+        '店主バーンズが、ハロルドは三十年前のある調査から一人だけ帰ってきた男だと耳打ちする',
+      ],
+      direction: '老兵の皮肉と、その奥にある若者への気遣い。冒険の厳しさを肌で感じさせる。',
+      meet: ['N010', 'N004'],
+    },
+    {
+      id: 'c1_funeral',
+      title: '帰らなかった冒険者',
+      placeId: 'P07',
+      castIds: ['N004', 'N010', 'N009'],
+      when: (save, n) => n >= 4,
+      facts: [
+        '主人公と同じ時期に登録した新人の一人が、依頼から戻らなかった',
+        '赤獅子亭では、死んだ仲間のために杯を掲げる習わしがある',
+        'リナは強がっているが、動揺を隠しきれない',
+      ],
+      direction: '静かで重い弔いの夜。死は本物だと知らせる。湿っぽくなりすぎず、生き残った者が前を向く。',
+      meet: ['N004', 'N010', 'N009'],
+      affection: { N009: 15, N010: 10 },
+    },
+    {
+      id: 'c1_choice_rina',
+      title: 'リナの無茶',
+      placeId: 'P01',
+      castIds: ['N009', 'N019'],
+      when: (save) => (save.guilds?.subjugation?.rankIndex || 0) >= 2,
+      facts: [
+        'リナが、自分のランクでは受けられない危険な魔獣討伐の依頼を、年齢を偽って受けようとしている',
+        '故郷の村を焼いたのと同じ種類の魔獣だと聞き、居ても立ってもいられない',
+        '女将ローザは心配しているが、リナは聞く耳を持たない',
+      ],
+      direction: '焦るリナの必死さと危うさ。主人公にどうするか問いかけて終わる（結論は書かない）。',
+      meet: ['N009', 'N019'],
+      choices: [
+        { id: 'join', label: '一緒に行く', desc: 'リナの依頼に同行する。物語の依頼「リナの無茶な依頼」（難）が出る。失敗すればリナは大怪我を負う' },
+        { id: 'stop', label: '止める', desc: '力ずくでも止める。リナは怒るが、命は守られる' },
+        { id: 'leave', label: '見送る', desc: 'リナの決意を尊重し、口を出さない' },
+      ],
+      irreversible: true,
+    },
+  ],
+};
+
+// 物語パネルに出す、まだ見ていない出来事（今の章で条件を満たしたもの）
+function pendingStoryBeats(save) {
+  const story = save?.story;
+  if (!story || !isChapterOpen(save, story.chapter)) return [];
+  const n = (save.actionTracker?.missionsCompleted || 0) - (story.chapterStartMissions || 0);
+  return (STORY_BEATS[story.chapter] || []).filter((b) => !story.beatsDone[b.id] && b.when(save, n));
+}
+
+// 物語の出来事を会話劇の仕様にする
+function buildStoryBeatSceneSpec(save, beat) {
+  const place = STORY_PLACE_BY_ID[beat.placeId];
+  const chapter = storyChapter(save.story.chapter);
+  return {
+    kind: 'story',
+    place: `${place?.name || '町'}（${place?.mood || ''}）`,
+    world: sceneWorld(save),
+    mission: null,
+    cast: dedupeCast([castFromPlayer(save), ...beat.castIds.map((id) => castFromStoryNpc(STORY_NPC_BY_ID[id], save))]),
+    facts: [`${chapter.label}「${chapter.title}」：${chapter.summary}`, ...beat.facts],
+    direction: beat.direction,
+    previousLines: [],
+  };
+}
+
+// 物語の依頼（リナの無茶な依頼・人物の個人の依頼）の結果を反映する。説明文を返す
+function applyStoryMissionOutcome(nextSave, mission, outcome) {
+  if (!nextSave.story || !(mission?.storyTag || mission?.storyNpcId)) return [];
+  const notes = [];
+  nextSave.story.missions = (nextSave.story.missions || []).filter((m) => m.id !== mission.id || outcome !== 'clear');
+  if (mission.storyTag === 'c1_rina_job') {
+    nextSave.story.missions = nextSave.story.missions.filter((m) => m.id !== mission.id);
+    if (outcome === 'clear') {
+      nextSave.story.flags.rina_safe = true;
+      const st = storyNpcState(nextSave, 'N009');
+      updateStoryNpc(nextSave, 'N009', { affection: clamp(st.affection + 60, 0, 1000) });
+      notes.push('リナと共に依頼をやり遂げた。リナの好感度+60');
+    } else {
+      nextSave.story.flags.rina_injured = true;
+      notes.push('リナは依頼の途中で深手を負った……');
+    }
+  }
+  if (mission.storyNpcId) {
+    const npc = STORY_NPC_BY_ID[mission.storyNpcId];
+    const st = storyNpcState(nextSave, mission.storyNpcId);
+    if (outcome === 'clear') {
+      updateStoryNpc(nextSave, mission.storyNpcId, { stage: 6, affection: clamp(st.affection + 80, 0, 1000) });
+      notes.push(`${npc.name}の個人の依頼を達成した。次に会うとき、物語が結末を迎える`);
+    } else {
+      updateStoryNpc(nextSave, mission.storyNpcId, { affection: clamp(st.affection - 30, 0, 1000) });
+      notes.push(`${npc.name}の個人の依頼に失敗した。好感度-30（再挑戦できる）`);
+    }
+  }
+  return notes;
+}
+
+// 人物の個人の依頼（段階5）を物語の依頼として作る
+function buildStoryNpcMission(save, npc) {
+  const adapter = {
+    id: npc.id,
+    name: npc.name,
+    gender: npc.gender,
+    firstPerson: npc.firstPerson,
+    freeText: { lifeGoal: npc.lifeGoal, innateTraits: npc.personality, specialtyAndConnections: npc.specialty },
+  };
+  const pm = buildPersonalMissionForNpc(adapter, save);
+  return {
+    ...pm,
+    id: `story_pm_${npc.id}`,
+    title: `【${npc.name}の依頼】${npc.stages[4] || pm.title}`.slice(0, 60),
+    description: npc.stages[4] || pm.description,
+    storyNpcId: npc.id,
+    targetNpcId: undefined,
+  };
+}
+
+function buildRinaJobMission(save) {
+  const rankIndex = save.guilds?.subjugation?.rankIndex || 0;
+  const enemyLevel = missionEnemyLevel(rankIndex, 'hard');
+  return {
+    id: 'story_c1_rina_job',
+    storyTag: 'c1_rina_job',
+    guildId: 'subjugation',
+    difficulty: 'hard',
+    clientName: 'リナ',
+    purpose: '故郷の村を焼いたのと同じ赤目の魔熊を、リナと共に討つ',
+    clearCondition: '全3行程を踏破し、「赤目の魔熊」を撃破する（失敗するとリナが深手を負う）',
+    battles: 3,
+    nights: 0,
+    enemyName: '赤目の魔熊',
+    archetype: 'brute',
+    enemyLevel,
+    ...missionRewards(enemyLevel, 'hard'),
+    rewardContrib: 20,
+    title: '【物語】リナの無茶な依頼',
+    description: 'ランクを偽ってまでリナが受けた危険な討伐。止められないなら、せめて隣で戦う。',
+    steps: [
+      { stepNumber: 1, name: '第1行程：焼け跡の村への道', desc: '魔熊の爪痕が残る森の道を進む。', checkStat: 'agi', relatedPerson: 'リナ', isFinalBossStep: false },
+      { stepNumber: 2, name: '第2行程：魔熊の縄張り', desc: '食い荒らされた獲物の跡をたどり、巣穴へ近づく。', checkStat: 'int', relatedPerson: 'リナ', isFinalBossStep: false },
+      { stepNumber: 3, name: '第3行程：赤目の魔熊との決戦', desc: 'リナの仇と同じ獣と対峙する。', checkStat: 'str', relatedPerson: '赤目の魔熊', isFinalBossStep: true },
+    ],
+  };
+}
+
+const GUILD_HALL_PLACE = { subjugation: 'P08', exploration: 'P09', commerce: 'P10', mediation: 'P11' };
+
+// 章の中で選んだことの結果（章の結びのAIに渡す事実）
+function chapterOutcomeFacts(save, no) {
+  const f = save.story?.flags || {};
+  if (no !== 1) return [];
+  if (f.rina_choice === 'stop') return ['主人公はリナの無茶を止めた。リナは悔しがったが、無事でいる'];
+  if (f.rina_choice === 'join' && f.rina_safe) return ['主人公はリナと共に赤目の魔熊を討ち、リナの仇を取った'];
+  if (f.rina_choice === 'join' && f.rina_injured) return ['主人公はリナと魔熊に挑んだが、リナは深手を負った'];
+  if (f.rina_choice === 'leave') return ['主人公はリナを見送った。リナからの便りはまだない'];
+  return [];
+}
+
+// 章の結び：章の出来事をすべて見て、山場（指定ギルドの昇格試験）を越えたら出る
+function chapterEndBeat(save) {
+  const story = save.story;
+  const ch = storyChapter(story?.chapter);
+  if (!ch || !STORY_BEATS[ch.no]) return null;
+  if (STORY_BEATS[ch.no].some((b) => !story.beatsDone[b.id])) return null;
+  if ((story.missions || []).some((m) => String(m.storyTag || '').startsWith(`c${ch.no}_`))) return null;
+  const climaxDone = story.flags[`ch${ch.no}_exam`] || rankTierIndex(save.guilds?.[ch.guildId]?.rankIndex || 0) >= ch.no;
+  if (!climaxDone) return null;
+  const master = STORY_NPC_BY_GUILD_MASTER[ch.guildId];
+  const others = ch.keyNpcIds.filter((id) => id !== master?.id && storyNpcState(save, id).fate === 'alive').slice(0, 2);
+  return {
+    id: `c${ch.no}_end`,
+    isChapterEnd: true,
+    title: `${ch.label}「${ch.title}」の結び`,
+    placeId: GUILD_HALL_PLACE[ch.guildId] || 'P07',
+    castIds: [master?.id, ...others].filter(Boolean),
+    facts: [ch.climax, ...chapterOutcomeFacts(save, ch.no)],
+    direction: '章の終わり。乗り越えたものと、まだ残る不安。次の章の気配をにおわせて終わる。',
+    meet: [master?.id, ...others].filter(Boolean),
+  };
+}
+
+function pendingStoryEvents(save) {
+  const end = chapterEndBeat(save);
+  return end ? [...pendingStoryBeats(save), end] : pendingStoryBeats(save);
+}
+
+// 章を一つ進め、次の章の始まりに起きることを反映する。説明文を返す
+function advanceStoryChapter(nextSave) {
+  const story = nextSave.story;
+  const done = storyChapter(story.chapter);
+  story.chapter += 1;
+  story.chapterStartMissions = nextSave.actionTracker?.missionsCompleted || 0;
+  const notes = [`${done.label}「${done.title}」が終わった`];
+  if (done.no === 1) {
+    const f = story.flags;
+    if ((f.rina_choice === 'leave' && !f.rina_safe) || f.rina_injured) {
+      updateStoryNpc(nextSave, 'N009', { fate: 'retired' });
+      notes.push('リナは魔熊との戦いで深手を負い、冒険者を引退した……（取り返しのつかない出来事）');
+      storyLog(nextSave, 'リナが冒険者を引退した');
+    }
+  }
+  const next = storyChapter(story.chapter);
+  if (next) {
+    notes.push(
+      `${next.label}「${next.title}」へ。${GUILD_META[next.guildId]?.name || ''}が${next.rank}ランク帯に達すると物語が動き出す（お試し版の出来事は第1章まで）`
+    );
+  }
+  return notes;
+}
+
+function storyLog(nextSave, text) {
+  if (!nextSave.story) nextSave.story = createStoryState();
+  nextSave.story.log = [{ day: nextSave.worldState?.day || 1, text }, ...(nextSave.story.log || [])].slice(0, 60);
 }
 
 // ============================================================================
@@ -2875,13 +3436,29 @@ function applyRankUpFailure(nextSave, mission) {
   return ['昇格試験に失敗し、貢献度を失いました（貯め直せば翌日以降に再挑戦できます）'];
 }
 
+function save_storyChapterFor(saveData, guildId, rankIndex) {
+  const story = saveData?.story;
+  if (!story) return null;
+  const ch = STORY_CHAPTERS.find((c) => c.no === story.chapter);
+  if (!ch || ch.guildId !== guildId || rankTierIndex(rankIndex) !== ch.no - 1) return null;
+  return isChapterOpen(saveData, ch.no) ? ch : null;
+}
+
 function buildRankUpMission(saveData, guildId) {
   const g = GUILD_META[guildId] || GUILD_META.subjugation;
   const rankIndex = saveData.guilds?.[guildId]?.rankIndex || 0;
   const nextLabel = RANK_LABELS[Math.min(RANK_LABELS.length - 1, rankIndex + 1)];
   const ex = RANKUP_EXAMINERS[guildId] || RANKUP_EXAMINERS.subjugation;
   const enemyLevel = missionEnemyLevel(rankIndex, 'rankup');
+  // 今の章の指定ギルドで、章の帯からの昇格なら、この試験が章の山場になる
+  const chapter = save_storyChapterFor(saveData, guildId, rankIndex);
   return {
+    ...(chapter
+      ? {
+          storyChapterNo: chapter.no,
+          storyFacts: [`この昇格試験は${chapter.label}「${chapter.title}」の山場：${chapter.climax}`],
+        }
+      : {}),
     id: `rankup_${guildId}_${rankIndex}`,
     guildId,
     difficulty: 'rankup',
@@ -2896,7 +3473,7 @@ function buildRankUpMission(saveData, guildId) {
     archetype: ex.archetype,
     enemyLevel,
     ...missionRewards(enemyLevel, 'rankup'),
-    title: `【昇格試験】${g.short}ギルド「${nextLabel}」への挑戦`,
+    title: chapter ? `【${chapter.label}・山場】${g.short}ギルド「${nextLabel}」昇格試験` : `【昇格試験】${g.short}ギルド「${nextLabel}」への挑戦`,
     description: `${g.master.name}が自ら課す昇格試験。通常の依頼より手強い試練が待ち受ける。`,
     steps: [
       {
@@ -3438,6 +4015,16 @@ function sanitizeSaveData(raw) {
       }
     }
   });
+  // 物語の状態がなければ、今の時点から第1章を始める
+  if (!cloned.story || typeof cloned.story !== 'object') {
+    cloned.story = createStoryState();
+    cloned.story.chapterStartMissions = cloned.actionTracker?.missionsCompleted || 0;
+  }
+  cloned.story.missions = cloned.story.missions || [];
+  cloned.story.npcs = cloned.story.npcs || {};
+  cloned.story.flags = cloned.story.flags || {};
+  cloned.story.beatsDone = cloned.story.beatsDone || {};
+  cloned.story.log = cloned.story.log || [];
   // 店主の次のLvまでの経験値を新しい計算に合わせる
   (cloned.npcs || []).forEach((n) => {
     if (typeof n.craftLevel === 'number') n.nextCraftExp = craftExpToNext(n.craftLevel);
@@ -4743,6 +5330,12 @@ export default function App() {
     return id;
   };
 
+  // 今の章の空気を、すべてのAIへの指示に添える
+  useEffect(() => {
+    const ch = storyChapter(saveData?.story?.chapter);
+    setStoryContextNote(ch ? `${ch.label}「${ch.title}」：${ch.summary}／町の空気：${ch.mood}` : '');
+  }, [saveData?.story?.chapter]);
+
   // オートセーブ同期
   useEffect(() => {
     if (saveData) {
@@ -4936,6 +5529,7 @@ export default function App() {
         tradesAndNegotiations: 0,
       },
       talkHistories: {},
+      story: createStoryState(),
     };
 
     initialData.boardMissions = buildMissionBlueprints(initialData);
@@ -5017,6 +5611,7 @@ export default function App() {
           `任務失敗……全滅により道中の戦利品をすべて失いました。`,
           `治療費と救助費用として所持金の半分（${formatYen(lostYen)}）を失いました。`,
           ...applyRankUpFailure(nextSave, mission),
+          ...applyStoryMissionOutcome(nextSave, mission, 'defeat'),
         ];
 
         return {
@@ -5066,6 +5661,7 @@ export default function App() {
         const retreatNotes = [
           `戦略撤退によりパーティは生還しました（依頼報酬は未達成のため獲得なし）。`,
           ...applyRankUpFailure(nextSave, mission),
+          ...applyStoryMissionOutcome(nextSave, mission, 'retreat'),
           ...(updatedYen > 0 ? [`道中で見つけた臨時収入 ${formatYen(updatedYen)} を持ち帰りました。`] : []),
           ...(updatedLoots.length > 0 ? [`道中で発見した戦利品 ${updatedLoots.map((l) => l.name).join('・')} を持ち帰りました。`] : []),
         ];
@@ -5354,6 +5950,18 @@ export default function App() {
       title: mission.title,
       text: `全${mission.steps.length}行程を踏破し、報酬 ${formatYen(totalYenGain)} を獲得した。`,
     });
+
+    // 物語：物語の依頼の結果と、章の山場（指定ギルドの昇格試験）の合格
+    const storyNotes = applyStoryMissionOutcome(nextSave, mission, 'clear');
+    if (mission.isRankUp && mission.storyChapterNo && nextSave.story) {
+      nextSave.story.flags[`ch${mission.storyChapterNo}_exam`] = true;
+      storyNotes.push(`${storyChapter(mission.storyChapterNo)?.label || ''}の山場を越えた。冒険タブの物語欄で章の結びを見られます`);
+    }
+    if (storyNotes.length > 0) {
+      summaryNotes.push(...storyNotes);
+      clearFacts.push(...storyNotes);
+      popupsToShow.push({ title: '物語が動いた', bullets: storyNotes });
+    }
 
     // ランクが変わったら、そのギルドの掲示板の敵レベルと報酬を新しいランクに合わせる
     if (gState && gState.rankIndex !== saveData.guilds?.[guildId]?.rankIndex) {
@@ -5903,7 +6511,10 @@ ${combatsText}
     const resolvedTitle = activeQuest.mission.title || 'ギルド依頼';
     nextSave.worldState.dailyLogs.push(`依頼「${resolvedTitle}」の途中で撤退帰還した。`);
     const gmId = activeQuest.mission.guildId || 'subjugation';
-    const rankUpNotes = applyRankUpFailure(nextSave, activeQuest.mission);
+    const rankUpNotes = [
+      ...applyRankUpFailure(nextSave, activeQuest.mission),
+      ...applyStoryMissionOutcome(nextSave, activeQuest.mission, 'abandon'),
+    ];
 
     const endedEscort = nextSave.escortCompanion;
     nextSave.escortCompanion = null;
@@ -6166,7 +6777,180 @@ ${combatsText}
   // ==========================================================================
   // 宿泊・一日の終わりの物語生成（3テーマ ＋ 手記を綴らないオプション）
   // ==========================================================================
-  const handleSleepAtLodging = async (spot) => {
+  // ==========================================================================
+  // 宿での出会い：泊まる前に、その宿に今夜いる人物から話し相手を選ぶ
+  // ==========================================================================
+  const [innEncounter, setInnEncounter] = useState(null);
+  const [storyEvent, setStoryEvent] = useState(null);
+  const [talkView, setTalkView] = useState('chat');
+
+  // 物語の出来事を開く（会話劇で場面を描く）
+  const openStoryEvent = (beat) => {
+    const sceneId = startScene(buildStoryBeatSceneSpec(saveData, beat));
+    setStoryEvent({ beat, sceneId });
+  };
+
+  // 物語の出来事を閉じる（選択があればその結果を反映）
+  const closeStoryEvent = (choice = null) => {
+    const ev = storyEvent;
+    if (!ev) return;
+    const { beat } = ev;
+    const nextSave = safeClone(saveData);
+    const story = nextSave.story;
+    story.beatsDone[beat.id] = true;
+    (beat.meet || []).forEach((id) => {
+      const st = storyNpcState(nextSave, id);
+      if (st.stage === 0) updateStoryNpc(nextSave, id, { stage: 1 });
+    });
+    Object.entries(beat.affection || {}).forEach(([id, d]) => {
+      const st = storyNpcState(nextSave, id);
+      updateStoryNpc(nextSave, id, { affection: clamp(st.affection + d, 0, 1000) });
+      advanceStoryStage(nextSave, id);
+    });
+    const bullets = [];
+    if (choice && beat.id === 'c1_choice_rina') {
+      story.flags.rina_choice = choice.id;
+      if (choice.id === 'join') {
+        story.missions = [...(story.missions || []), buildRinaJobMission(nextSave)];
+        bullets.push('物語の依頼「リナの無茶な依頼」が冒険タブの物語欄に出ました');
+      } else if (choice.id === 'stop') {
+        story.flags.rina_safe = true;
+        const st = storyNpcState(nextSave, 'N009');
+        updateStoryNpc(nextSave, 'N009', { affection: clamp(st.affection - 10, 0, 1000) });
+        bullets.push('リナは怒って口をきかなくなった。好感度-10。でも、命は守られた');
+      } else {
+        bullets.push('リナは一人で依頼に向かった。……無事を祈るしかない');
+      }
+      storyLog(nextSave, `リナの無茶に「${choice.label}」と答えた`);
+    }
+    if (beat.isChapterEnd) {
+      bullets.push(...advanceStoryChapter(nextSave));
+    } else if (!choice) {
+      storyLog(nextSave, beat.title);
+    }
+    setSaveData(nextSave);
+    setStoryEvent(null);
+    if (bullets.length > 0) {
+      enqueuePopups([{ title: beat.isChapterEnd ? '章の終わり' : beat.title, bullets }]);
+    }
+  };
+
+  const canAffordLodging = (spot) => {
+    if (saveData.worldState.yen < spot.cost) {
+      enqueuePopups([{ title: '宿泊費不足', bullets: [`宿泊には ${formatYen(spot.cost)} が必要です`], dialogues: [] }]);
+      return false;
+    }
+    if (spot.minFame && saveData.reputation.fame < spot.minFame) {
+      enqueuePopups([
+        {
+          title: '知名度不足',
+          bullets: [`この宿に泊まるには知名度 ${spot.minFame} 以上が必要です（現在 ${saveData.reputation.fame}）`],
+          dialogues: [],
+        },
+      ]);
+      return false;
+    }
+    return true;
+  };
+
+  const handleChooseLodging = (spot) => {
+    if (!saveData || isGenerating || !canAffordLodging(spot)) return;
+    const place = STORY_PLACE_BY_INN[spot.id];
+    const present = place ? storyNpcsAtPlace(saveData, place.id) : [];
+    if (present.length === 0) {
+      handleSleepAtLodging(spot);
+      return;
+    }
+    setInnEncounter({ spot, place, presentIds: present.map((n) => n.id), phase: 'choose' });
+  };
+
+  const startInnEncounter = async (npcId) => {
+    const enc = innEncounter;
+    if (!enc) return;
+    const npc = STORY_NPC_BY_ID[npcId];
+    const player = castFromPlayer(saveData);
+    setInnEncounter({ ...enc, npcId, phase: 'opening' });
+    try {
+      const res = await requestDialogueJSON(
+        buildEncounterOpeningPrompt(saveData, npc, enc.place),
+        encounterOpeningSchema(npc, player),
+        '宿での会話'
+      );
+      const lines = cleanStoryLines(res?.lines, [npc.name, player.name]);
+      const choices = (Array.isArray(res?.choices) ? res.choices : [])
+        .map((c) => ({ text: String(c?.text || '').trim().slice(0, 60), tone: String(c?.tone || '') }))
+        .filter((c) => c.text)
+        .slice(0, 3);
+      if (lines.length === 0 || choices.length === 0) throw new Error('会話を受け取れませんでした');
+      setInnEncounter((cur) => cur && { ...cur, phase: 'choice', opening: { atmosphere: String(res?.atmosphere || '').slice(0, 120), lines, choices } });
+    } catch (err) {
+      setInnEncounter((cur) => cur && { ...cur, phase: 'failed', message: err?.message || '' });
+    }
+  };
+
+  const chooseInnEncounterOption = async (choice) => {
+    const enc = innEncounter;
+    if (!enc?.opening) return;
+    const npc = STORY_NPC_BY_ID[enc.npcId];
+    const player = castFromPlayer(saveData);
+    setInnEncounter({ ...enc, phase: 'reply', chosen: choice });
+    try {
+      const res = await requestDialogueJSON(
+        buildEncounterReplyPrompt(saveData, npc, enc.place, enc.opening, choice),
+        encounterReplySchema(npc, player),
+        '宿での会話'
+      );
+      const lines = cleanStoryLines(res?.lines, [npc.name, player.name]);
+      const delta = clamp(Math.round(Number(res?.affectionDelta) || 0), -15, 20);
+      const memory = String(res?.memory || '').trim().slice(0, 140);
+
+      const nextSave = safeClone(saveData);
+      const st = storyNpcState(nextSave, npc.id);
+      const stageBefore = Math.max(1, st.stage);
+      updateStoryNpc(nextSave, npc.id, {
+        stage: stageBefore,
+        affection: clamp(st.affection + delta, 0, 1000),
+        memory: memory || st.memory,
+        lastTalkDay: nextSave.worldState.day,
+        talks: st.talks + 1,
+        topicStage: Math.max(st.topicStage, stageBefore),
+      });
+      const raised = stageBefore >= 5 ? [] : advanceStoryStage(nextSave, npc.id);
+      let missionCreated = false;
+      if (raised.includes(5) && !(nextSave.story.missions || []).some((m) => m.storyNpcId === npc.id)) {
+        nextSave.story.missions = [...(nextSave.story.missions || []), buildStoryNpcMission(nextSave, npc)];
+        missionCreated = true;
+      }
+      if (stageBefore === 6) {
+        nextSave.story.flags[`ending_${npc.id}`] = true;
+      }
+      storyLog(nextSave, `${enc.place.name}で${npc.name}と語らった（好感度${delta >= 0 ? '+' : ''}${delta}）`);
+      setSaveData(nextSave);
+      setInnEncounter((cur) =>
+        cur && {
+          ...cur,
+          phase: 'done',
+          reply: { lines, delta, memory },
+          raisedLabels: raised.map((r) => STORY_STAGE_LABELS[r]),
+          missionCreated,
+          ending: stageBefore === 6,
+        }
+      );
+    } catch (err) {
+      setInnEncounter((cur) => cur && { ...cur, phase: 'failed', message: err?.message || '' });
+    }
+  };
+
+  const finishInnEncounter = () => {
+    const enc = innEncounter;
+    setInnEncounter(null);
+    if (!enc) return;
+    const npc = enc.npcId ? STORY_NPC_BY_ID[enc.npcId] : null;
+    const note = npc && enc.reply ? `${npc.name}と語らった。${enc.reply.memory || ''}` : '';
+    handleSleepAtLodging(enc.spot, note);
+  };
+
+  const handleSleepAtLodging = async (spot, encounterNote = '') => {
     if (!saveData || isGenerating) return;
     if (saveData.worldState.yen < spot.cost) {
       enqueuePopups([
@@ -6251,7 +7035,7 @@ ${combatsText}
 【主人公】${nextSave.profile.name}（二つ名：${nextSave.reputation.epithet.current} / 目的：${nextSave.profile.freeText.lifeGoal} / 専門：${nextSave.profile.freeText.specialtyAndConnections}）
 【仲間】${partySummary}
 【宿泊地】${spot.name}
-【${finishedDay}日目の出来事】${logsText}`;
+【${finishedDay}日目の出来事】${logsText}${encounterNote ? `\n【今夜の出会い】${encounterNote}` : ''}`;
 
     const schema = {
       type: 'OBJECT',
@@ -6521,6 +7305,9 @@ ${combatsText}
   npcs.forEach((n) => portraitNameMap.set(n.name, fixedPortrait(n.id)));
   Object.keys(GUILD_META).forEach((gid) => portraitNameMap.set(GUILD_META[gid].master.name, fixedPortrait(gid)));
   if (escortCompanion) portraitNameMap.set(escortCompanion.name, portraitById(escortCompanion.id));
+  STORY_NPCS.forEach((n) => {
+    if (!portraitNameMap.get(n.name)) portraitNameMap.set(n.name, storyPortrait(n));
+  });
   const portraitByName = (name) => portraitNameMap.get(name) || null;
 
   const rosterSlots = [
@@ -6883,6 +7670,78 @@ ${combatsText}
           {/* ==================== 1. 冒険・依頼タブ ==================== */}
           {activeTab === 'adventure' && (
             <div className="space-y-3">
+              {/* 物語欄：今の章・目標・新しい出来事・物語の依頼 */}
+              {!activeQuest && saveData.story && (() => {
+                const story = saveData.story;
+                const ch = storyChapter(story.chapter);
+                if (!ch) return null;
+                const open = isChapterOpen(saveData, ch.no);
+                const events = pendingStoryEvents(saveData);
+                const gName = GUILD_META[ch.guildId]?.name || '';
+                const tier = RANK_TIERS[ch.no - 1];
+                const nextTier = RANK_TIERS[ch.no];
+                const examDone = story.flags[`ch${ch.no}_exam`];
+                return (
+                  <section className="bg-gradient-to-b from-amber-950/40 to-slate-900 border border-amber-500/40 rounded-2xl p-3 space-y-2 text-xs">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <h2 className="text-sm font-extrabold text-amber-200">
+                        {ch.label}「{ch.title}」
+                      </h2>
+                      {ch.guildId && <span className="text-[10px] text-slate-400 shrink-0">指定：{gName}</span>}
+                    </div>
+                    {open ? (
+                      <>
+                        <p className="text-[11px] text-slate-300 leading-relaxed">{ch.summary}</p>
+                        {ch.guildId && nextTier && !examDone && (
+                          <div className="text-[10px] text-amber-300">
+                            山場：{gName}の昇格試験（{tier.letter}→{nextTier.letter}）に合格する
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <p className="text-[11px] text-slate-400 leading-relaxed">
+                        {gName}が{ch.rank}ランク帯に達すると、この章が始まります。
+                        {!STORY_BEATS[ch.no] && '（お試し版の出来事は第1章まで。この章の出来事は準備中です）'}
+                      </p>
+                    )}
+                    {events.map((beat) => (
+                      <button
+                        key={beat.id}
+                        type="button"
+                        onClick={() => openStoryEvent(beat)}
+                        className="w-full flex items-center justify-between gap-2 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/60 rounded-xl px-3 py-2 text-left"
+                      >
+                        <span className="font-extrabold text-amber-100">
+                          {beat.isChapterEnd ? '章の結び：' : '新しい出来事：'}
+                          {beat.title}
+                        </span>
+                        <span className="text-[10px] text-amber-300 shrink-0">見る ▶</span>
+                      </button>
+                    ))}
+                    {(story.missions || []).map((m) => (
+                      <div key={m.id} className="bg-slate-950 border border-purple-500/40 rounded-xl p-2.5 space-y-1">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="font-extrabold text-purple-200">{m.title}</span>
+                          <span className="px-2 py-0.5 rounded bg-slate-800 text-amber-300 font-mono text-[10px] font-bold shrink-0">
+                            推奨Lv.{m.enemyLevel}・{RECOMMENDED_PARTY_SIZE}人
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-slate-400">{m.clearCondition}</p>
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => handleStartMission(m)}
+                            className="px-3 py-1 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-extrabold text-[11px]"
+                          >
+                            依頼に挑む
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </section>
+                );
+              })()}
+
               {/* 進行中の依頼 */}
               {activeQuest && (
                 <section className="bg-slate-900 border-2 border-amber-400/70 rounded-2xl p-3.5 space-y-3 shadow-xl">
@@ -8242,7 +9101,99 @@ ${combatsText}
           )}
 
           {/* ==================== 3. 会話タブ ==================== */}
-          {activeTab === 'talk' && (() => {
+          {activeTab === 'talk' && (
+            <div className="grid grid-cols-2 gap-1.5">
+              {[
+                { id: 'chat', label: '会話' },
+                { id: 'roster', label: '人物録' },
+              ].map((v) => (
+                <button
+                  key={v.id}
+                  type="button"
+                  onClick={() => setTalkView(v.id)}
+                  aria-pressed={talkView === v.id}
+                  className={`py-1.5 rounded-xl text-[11px] font-extrabold border ${
+                    talkView === v.id ? 'bg-amber-500/20 border-amber-400 text-amber-200' : 'bg-slate-900 border-slate-800 text-slate-400'
+                  }`}
+                >
+                  {v.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* ==================== 人物録 ==================== */}
+          {activeTab === 'talk' && talkView === 'roster' && (() => {
+            const entries = STORY_NPCS.map((n) => ({ n, st: storyNpcState(saveData, n.id) })).sort(
+              (a, b) => (b.st.stage > 0) - (a.st.stage > 0) || b.st.stage - a.st.stage || b.st.affection - a.st.affection
+            );
+            const metCount = entries.filter((e) => e.st.stage > 0).length;
+            const placeNames = (ids) => ids.map((id) => STORY_PLACE_BY_ID[id]?.name).filter(Boolean).join('・');
+            return (
+              <div className="space-y-3 text-xs">
+                <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2">
+                  <div className="flex items-baseline justify-between">
+                    <h2 className="text-sm font-extrabold text-amber-200">人物録</h2>
+                    <span className="text-[10px] text-slate-400">出会った人物 {metCount}/{STORY_NPCS.length}</span>
+                  </div>
+                  <p className="text-[10px] text-slate-400">宿に泊まると、その宿に今夜いる人物と語らえます。人物ごとによく現れる場所が違います。</p>
+                </section>
+                {entries.map(({ n, st }) => {
+                  const known = st.stage > 0;
+                  const fate = STORY_FATE_LABELS[st.fate];
+                  return (
+                    <section
+                      key={n.id}
+                      className={`border rounded-2xl p-2.5 flex gap-2.5 ${
+                        known ? 'bg-slate-900 border-slate-800' : 'bg-slate-950/60 border-slate-900'
+                      } ${fate ? 'opacity-70' : ''}`}
+                    >
+                      <Portrait src={known ? storyPortrait(n) : null} name={known ? n.name : '？'} size="md" />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-extrabold text-slate-100">{known ? n.name : '？？？'}</span>
+                          <span className="text-[10px] text-slate-400">{n.role}</span>
+                          {known && (
+                            <span className="px-1.5 py-0.5 rounded border text-[9px] font-extrabold bg-amber-950 border-amber-400/50 text-amber-200">
+                              {STORY_STAGE_LABELS[st.stage]}
+                            </span>
+                          )}
+                          {fate && (
+                            <span className="px-1.5 py-0.5 rounded border text-[9px] font-extrabold bg-slate-800 border-slate-600 text-slate-300">
+                              {fate}
+                            </span>
+                          )}
+                        </div>
+                        {known && (
+                          <div className="flex items-center gap-1.5">
+                            <div className="flex-1 h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                              <div className="h-full bg-rose-400" style={{ width: `${Math.round((st.affection / 1000) * 100)}%` }} />
+                            </div>
+                            <span className="text-[9px] font-mono text-rose-200 shrink-0">好感度 {st.affection}</span>
+                          </div>
+                        )}
+                        {known && st.memory && <p className="text-[10px] text-slate-300 leading-relaxed">{st.memory}</p>}
+                        <div className="text-[9px] text-slate-500">よく現れる場所：{placeNames(n.placeIds)}</div>
+                      </div>
+                    </section>
+                  );
+                })}
+                {(saveData.story?.log || []).length > 0 && (
+                  <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-1">
+                    <h3 className="font-extrabold text-amber-200">物語の記録</h3>
+                    {saveData.story.log.slice(0, 12).map((l, i) => (
+                      <div key={`lg_${i}`} className="text-[10px] text-slate-300">
+                        <span className="text-slate-500 mr-1">{l.day}日目</span>
+                        {l.text}
+                      </div>
+                    ))}
+                  </section>
+                )}
+              </div>
+            );
+          })()}
+
+          {activeTab === 'talk' && talkView === 'chat' && (() => {
             const allTalkables = [
               ...party.map((m) => ({ ...m, groupLabel: '仲間' })),
               ...tavernCandidates.map((c) => ({ ...c, groupLabel: '酒場' })),
@@ -9091,7 +10042,7 @@ ${combatsText}
                           <button
                             type="button"
                             disabled={isGenerating || Boolean(lockedFame)}
-                            onClick={() => handleSleepAtLodging(spot)}
+                            onClick={() => handleChooseLodging(spot)}
                             className={`px-3 py-1.5 rounded-lg font-extrabold text-[11px] shrink-0 ${
                               lockedFame
                                 ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
@@ -9490,6 +10441,199 @@ ${combatsText}
         </div>
       )}
 
+
+
+      {/* ==================== 物語の出来事 ==================== */}
+      {storyEvent && (() => {
+        const { beat, sceneId } = storyEvent;
+        const scene = sceneMap[sceneId];
+        const ready = scene && scene.status !== 'loading';
+        return (
+          <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="w-full max-w-md bg-slate-900 border-2 border-amber-400/70 rounded-2xl p-4 space-y-3 shadow-2xl max-h-[92vh] overflow-y-auto">
+              <div className="border-b border-slate-800 pb-2">
+                <div className="text-[10px] font-bold text-amber-400">
+                  {storyChapter(saveData.story.chapter)?.label}・{STORY_PLACE_BY_ID[beat.placeId]?.name}
+                </div>
+                <h3 className="text-sm font-extrabold text-slate-100 mt-0.5">{beat.title}</h3>
+              </div>
+              <SceneDialogue key={sceneId} scene={scene} portraitFor={portraitByName} />
+              {beat.choices ? (
+                <div className="space-y-1.5">
+                  {beat.irreversible && (
+                    <div className="text-[10px] font-extrabold text-rose-300">この選択は取り消せない。</div>
+                  )}
+                  {beat.choices.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      disabled={!ready && scene?.startedAt && Date.now() - scene.startedAt < SCENE_SKIP_AFTER_MS}
+                      onClick={() => closeStoryEvent(c)}
+                      className="w-full text-left bg-amber-950/30 hover:bg-amber-900/40 disabled:opacity-50 border border-amber-500/40 rounded-xl px-3 py-2"
+                    >
+                      <span className="block text-xs font-extrabold text-amber-100">{c.label}</span>
+                      <span className="block text-[10px] text-slate-400 mt-0.5">{c.desc}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <SceneGatedButton
+                  scene={scene}
+                  onClick={() => closeStoryEvent()}
+                  label={beat.isChapterEnd ? '次の章へ' : '閉じる'}
+                  className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs"
+                />
+              )}
+            </div>
+          </div>
+        );
+      })()}
+      {/* ==================== 宿での出会い ==================== */}
+      {innEncounter && (() => {
+        const enc = innEncounter;
+        const npc = enc.npcId ? STORY_NPC_BY_ID[enc.npcId] : null;
+        const lineView = (l, i) => (
+          <StoryLine key={`il_${i}`} line={l} portrait={portraitByName(l.speaker)} isPlayer={l.speaker === profile.name} />
+        );
+        return (
+          <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="w-full max-w-md bg-slate-900 border border-amber-400/60 rounded-2xl p-4 space-y-3 shadow-2xl max-h-[92vh] overflow-y-auto">
+              <div className="border-b border-slate-800 pb-2">
+                <div className="text-[10px] font-bold text-amber-400">{worldState.day}日目の夜・{enc.place.name}</div>
+                <h3 className="text-sm font-extrabold text-slate-100 mt-0.5">
+                  {enc.phase === 'choose' ? '今夜、この宿にいる人' : npc ? `${npc.name}との夜` : ''}
+                </h3>
+              </div>
+
+              {enc.phase === 'choose' && (
+                <div className="space-y-2">
+                  {enc.presentIds.map((id) => {
+                    const n = STORY_NPC_BY_ID[id];
+                    const st = storyNpcState(saveData, id);
+                    const known = st.stage > 0;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => startInnEncounter(id)}
+                        className="w-full flex items-center gap-2.5 bg-slate-950 hover:bg-slate-800 border border-slate-800 rounded-xl p-2 text-left"
+                      >
+                        <Portrait src={storyPortrait(n)} name={n.name} size="md" />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-extrabold text-slate-100">{known ? n.name : `見知らぬ${n.gender === 'male' ? '男' : '女'}`}</div>
+                          <div className="text-[10px] text-slate-400">{n.role}</div>
+                          {known ? (
+                            <div className="text-[10px] text-amber-300 mt-0.5">
+                              {STORY_STAGE_LABELS[st.stage]}・好感度 {st.affection}
+                            </div>
+                          ) : (
+                            <div className="text-[10px] text-slate-500 mt-0.5">まだ言葉を交わしたことがない</div>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const spot = enc.spot;
+                      setInnEncounter(null);
+                      handleSleepAtLodging(spot);
+                    }}
+                    className="w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-300"
+                  >
+                    誰とも話さず眠る
+                  </button>
+                </div>
+              )}
+
+              {enc.phase === 'opening' && <StoryLoading text={`${npc.name}が口を開こうとしている…`} />}
+
+              {['choice', 'reply', 'done'].includes(enc.phase) && enc.opening && (
+                <div className="space-y-2">
+                  {enc.opening.atmosphere && <p className="text-[11px] text-slate-400 italic leading-relaxed px-1">{enc.opening.atmosphere}</p>}
+                  {enc.opening.lines.map(lineView)}
+                </div>
+              )}
+
+              {enc.phase === 'choice' && (
+                <div className="space-y-1.5">
+                  <div className="text-[10px] font-bold text-slate-400">どう返す？</div>
+                  {enc.opening.choices.map((c, i) => (
+                    <button
+                      key={`ch_${i}`}
+                      type="button"
+                      onClick={() => chooseInnEncounterOption(c)}
+                      className="w-full text-left bg-amber-950/30 hover:bg-amber-900/40 border border-amber-500/40 rounded-xl px-3 py-2 text-xs text-amber-100"
+                    >
+                      <span className="text-[9px] font-extrabold text-amber-400 mr-1.5">［{c.tone}］</span>
+                      {c.text}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {['reply', 'done'].includes(enc.phase) && enc.chosen && (
+                <StoryLine line={{ speaker: profile.name, text: enc.chosen.text }} portrait={profile.portrait} isPlayer />
+              )}
+              {enc.phase === 'reply' && <StoryLoading text={`${npc.name}が答えを探している…`} />}
+
+              {enc.phase === 'done' && enc.reply && (
+                <div className="space-y-2">
+                  {enc.reply.lines.map(lineView)}
+                  <div className="flex gap-1.5 flex-wrap pt-1">
+                    <span
+                      className={`px-2 py-0.5 rounded border text-[10px] font-extrabold ${
+                        enc.reply.delta >= 0
+                          ? 'bg-emerald-950 border-emerald-400/50 text-emerald-200'
+                          : 'bg-rose-950 border-rose-400/50 text-rose-200'
+                      }`}
+                    >
+                      好感度 {enc.reply.delta >= 0 ? '+' : ''}
+                      {enc.reply.delta}
+                    </span>
+                    {(enc.raisedLabels || []).map((label) => (
+                      <span key={label} className="px-2 py-0.5 rounded border text-[10px] font-extrabold bg-amber-950 border-amber-400/60 text-amber-200">
+                        関係が「{label}」になった
+                      </span>
+                    ))}
+                    {enc.missionCreated && (
+                      <span className="px-2 py-0.5 rounded border text-[10px] font-extrabold bg-purple-950 border-purple-400/50 text-purple-200">
+                        {npc.name}の個人の依頼が発生（冒険タブの物語欄）
+                      </span>
+                    )}
+                    {enc.ending && (
+                      <span className="px-2 py-0.5 rounded border text-[10px] font-extrabold bg-purple-950 border-purple-400/50 text-purple-200">
+                        {npc.name}の物語が結末を迎えた
+                      </span>
+                    )}
+                  </div>
+                  {enc.reply.memory && (
+                    <p className="text-[10px] text-slate-400 leading-relaxed">{npc.name}の記憶：{enc.reply.memory}</p>
+                  )}
+                </div>
+              )}
+
+              {enc.phase === 'failed' && (
+                <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5 text-[11px] text-slate-400 leading-relaxed">
+                  ※通信エラーのため、今夜の会話は省略されました
+                  {enc.message && <span className="block text-[10px] text-slate-500 mt-0.5">（{enc.message}）</span>}
+                </div>
+              )}
+
+              {['done', 'failed'].includes(enc.phase) && (
+                <button
+                  type="button"
+                  onClick={finishInnEncounter}
+                  className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs"
+                >
+                  眠りにつく
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
       {/* ==================== 一日の終わりの物語モーダル ==================== */}
       {nightStoryModal && (
         <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">

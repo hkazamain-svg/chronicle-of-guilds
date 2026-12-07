@@ -13,3 +13,12 @@ npm run build   # src/ から index.html を生成
 ```
 
 `index.html` はビルド成果物だが、GitHub Pages で配信するためコミットしている。
+
+## 物語データ
+
+`story/story_draft.xlsx`（世界設定・物語の仕組み・章構成・場所・人物）を編集したら、次でゲーム用のデータを作り直す。
+
+```sh
+python3 scripts/import_story.py   # src/story.generated.json を生成
+npm run build
+```
