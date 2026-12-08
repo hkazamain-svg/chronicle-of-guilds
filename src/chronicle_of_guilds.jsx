@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import Anthropic from '@anthropic-ai/sdk';
 // portraits/ フォルダの画像一覧（ビルド時に scripts/portraits_manifest.js が生成）
 import PORTRAIT_MANIFEST from './portraits.generated.json';
 // 物語の下書き（story/story_draft.xlsx から scripts/import_story.py で生成）
@@ -429,7 +430,7 @@ function MoonIcon({ className = 'w-4 h-4' }) {
 }
 
 // ============================================================================
-// 3. 汎用ヘルパー・多重オートセーブ・Gemini API連携
+// 3. 汎用ヘルパー・オートセーブ・AI（Claude API）連携
 // ============================================================================
 function safeClone(obj) {
   return JSON.parse(JSON.stringify(obj));
@@ -519,37 +520,44 @@ function loadFromAnyBackup() {
 }
 
 // ---------------------------------------------------------------------------
-// Gemini API設定（APIキー・モデル名）
+// AI設定（Claude API）
 // キーはこのブラウザの localStorage にのみ保存し、セーブデータには含めない。
-// キー未設定時は従来どおり Gemini Canvas の自動認証を前提とした呼び出しを行う。
+// 遊ぶ本人のキーでブラウザから直接 Claude API を呼ぶ（dangerouslyAllowBrowser）。
 // ---------------------------------------------------------------------------
-const AI_SETTINGS_KEY = 'chronicle_of_guilds_ai_settings';
-// モデルは頻繁に入れ替わるため、既定値は最新Flashを指すエイリアスにし、
-// 見つからない場合は ListModels で利用可能なモデルを取得して自動で選び直す。
-const DEFAULT_GEMINI_MODEL = 'gemini-flash-latest';
-const CANVAS_GEMINI_MODEL = 'gemini-2.5-flash-preview-09-2025';
-const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
-const GEMINI_TIMEOUT_MS = 90000; // 夜の物語など長文の上限
-const GEMINI_LIST_TIMEOUT_MS = 20000; // モデル一覧の取得
-const GEMINI_SHORT_TIMEOUT_MS = 30000; // 接続テスト・会話劇など短い生成
+const AI_SETTINGS_KEY = 'chronicle_of_guilds_claude_settings';
+const LEGACY_GEMINI_SETTINGS_KEY = 'chronicle_of_guilds_ai_settings';
+// 最も安価で速い Claude Haiku 5.5 を既定にする
+const DEFAULT_AI_MODEL = 'claude-haiku-5-5';
+// ゲームの生成は短い文章なので、思考の深さは最小にして速さと費用を優先する
+const AI_EFFORT = 'low';
+const AI_MAX_TOKENS = 8192; // 思考の分もこの上限に含まれる
+const AI_TIMEOUT_MS = 90000; // 夜の物語など長文の上限
+const AI_LIST_TIMEOUT_MS = 20000; // モデル一覧の取得
+const AI_SHORT_TIMEOUT_MS = 30000; // 接続テスト・会話劇など短い生成
 // 画面に表示する版。ブラウザが古い版を表示していないか確認するために使う
-const APP_BUILD = '2026-12-08 #17';
+const APP_BUILD = '2026-12-08 #18';
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
+let legacyAiSettingsCleared = false;
 
 function loadAiSettings() {
   try {
+    // 以前の Gemini のキーは使わないので片付ける
+    if (!legacyAiSettingsCleared) {
+      legacyAiSettingsCleared = true;
+      localStorage.removeItem(LEGACY_GEMINI_SETTINGS_KEY);
+    }
     const raw = localStorage.getItem(AI_SETTINGS_KEY);
     const parsed = raw ? JSON.parse(raw) : {};
     return {
       apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '',
-      model: typeof parsed.model === 'string' && parsed.model.trim() ? parsed.model.trim() : DEFAULT_GEMINI_MODEL,
-      // 会話劇用モデル。空なら自動（軽量モデルを一覧から選ぶ）
+      model: typeof parsed.model === 'string' && parsed.model.trim() ? parsed.model.trim() : DEFAULT_AI_MODEL,
+      // 会話劇用モデル。空ならメインのモデルを使う
       dialogueModel: typeof parsed.dialogueModel === 'string' ? parsed.dialogueModel.trim() : '',
     };
   } catch (_e) {
-    return { apiKey: '', model: DEFAULT_GEMINI_MODEL, dialogueModel: '' };
+    return { apiKey: '', model: DEFAULT_AI_MODEL, dialogueModel: '' };
   }
 }
 
@@ -566,7 +574,7 @@ function saveAiSettings(partial) {
         AI_SETTINGS_KEY,
         JSON.stringify({
           apiKey: settings.apiKey.trim(),
-          model: (settings.model || DEFAULT_GEMINI_MODEL).trim(),
+          model: (settings.model || DEFAULT_AI_MODEL).trim(),
           dialogueModel: (settings.dialogueModel || '').trim(),
         })
       );
@@ -595,167 +603,126 @@ function useAiState() {
   return { status: aiStatus, hasKey: Boolean(loadAiSettings().apiKey) };
 }
 
+function makeClaudeClient(apiKey) {
+  // SDK が一時的なエラー（混雑・接続断など）を自動で2回まで再試行する
+  return new Anthropic({ apiKey, dangerouslyAllowBrowser: true, maxRetries: 2 });
+}
+
+// ゲーム内の出力形式（type: 'OBJECT' などの書き方）を、Claude の構造化出力用 JSON Schema に変換する
+function toClaudeJsonSchema(schema) {
+  if (!schema || typeof schema !== 'object') return schema;
+  const out = {};
+  if (schema.type) out.type = String(schema.type).toLowerCase();
+  if (schema.enum) out.enum = schema.enum;
+  if (schema.description) out.description = schema.description;
+  if (out.type === 'object') {
+    out.properties = Object.fromEntries(
+      Object.entries(schema.properties || {}).map(([k, v]) => [k, toClaudeJsonSchema(v)])
+    );
+    out.required = schema.required || Object.keys(out.properties);
+    out.additionalProperties = false;
+  }
+  if (out.type === 'array' && schema.items) out.items = toClaudeJsonSchema(schema.items);
+  return out;
+}
+
 function describeAiError(err) {
-  if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
-    return `応答がタイムアウトしました（${(err?.timeoutMs || GEMINI_TIMEOUT_MS) / 1000}秒）`;
+  if (err instanceof Anthropic.APIConnectionTimeoutError || err?.name === 'TimeoutError') {
+    return `応答がタイムアウトしました（${(err?.timeoutMs || AI_TIMEOUT_MS) / 1000}秒）`;
   }
-  if (err?.name === 'DataCloneError') {
-    return 'この表示環境では通信が中継・制限されています。HTMLファイルをダウンロードし、SafariやChromeで直接開いてください';
-  }
-  // 中継された fetch のエラーは別のフレーム由来で instanceof が効かないため、名前と文言でも判定する
-  if (err instanceof TypeError || err?.name === 'TypeError' || /Load failed|Failed to fetch|NetworkError/i.test(err?.message || '')) {
-    return 'Geminiに接続できませんでした。ネットワークを確認するか、アプリ内プレビューではなくSafariやChromeで直接開いてください';
-  }
-  const status = err?.httpStatus;
-  const detail = err?.message || '';
-  if (status === 400 && /API key/i.test(detail)) return 'APIキーが無効です。キーを確認してください';
-  if (status === 400) return `リクエストが拒否されました（${detail.slice(0, 80)}）`;
-  if (status === 401 || status === 403) return 'APIキーに権限がありません。キーを確認してください';
+  if (err?.code === 'no_key') return 'APIキーが設定されていません';
+  if (err?.code === 'refusal') return 'AIがこの内容への応答を控えました';
+  if (err?.code === 'max_tokens') return '応答が長すぎて途中で切れました';
+  const status = err?.status ?? err?.httpStatus;
+  const detail = String(err?.message || '');
+  if (status === 401) return 'APIキーが無効です。キーを確認してください';
+  if (status === 403) return 'このAPIキーには権限がありません';
   if (status === 404) return 'モデルが見つかりません。「保存して接続テスト」で利用可能なモデルを選び直してください';
-  if (status === 429) return '利用回数の上限に達しました。しばらく待ってから再度お試しください';
-  if (status === 503) return 'Geminiが混雑していて応答できませんでした（HTTP 503）。少し時間をおいてお試しください';
-  if (status >= 500) return `Gemini側のエラーです（HTTP ${status}）`;
+  if (status === 429) return '利用回数の上限（レート制限）に達しました。少し待ってから再度お試しください';
+  if (status === 400 && /credit|balance|billing/i.test(detail)) {
+    return 'APIの残高（クレジット）が不足しています。Claude Console の請求設定を確認してください';
+  }
+  if (status === 400) return `リクエストが拒否されました（${detail.slice(0, 80)}）`;
+  if (status === 529 || status === 503) return 'Claudeが混雑していて応答できませんでした。少し時間をおいてお試しください';
+  if (status >= 500) return `Claude側のエラーです（HTTP ${status}）`;
+  if (
+    err instanceof Anthropic.APIConnectionError ||
+    err instanceof TypeError ||
+    /Load failed|Failed to fetch|NetworkError|Connection error/i.test(detail)
+  ) {
+    return 'Claudeに接続できませんでした。ネットワークを確認するか、アプリ内プレビューではなくSafariやChromeで直接開いてください';
+  }
   return detail || '不明なエラー';
 }
 
-// アプリ内プレビュー等では fetch が postMessage で中継され、AbortSignal を渡すと
-// DataCloneError になる。そのため signal は渡さず、タイムアウトは Promise.race で判定する。
-// HTTPエラーは本文の error.message と httpStatus を持つ Error にして投げる。
-async function fetchGeminiJson(url, init, timeoutMs = GEMINI_TIMEOUT_MS) {
-  let timer;
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => {
-      const err = new Error('timeout');
-      err.name = 'TimeoutError';
-      err.timeoutMs = timeoutMs;
-      reject(err);
-    }, timeoutMs);
-  });
-  try {
-    const resp = await Promise.race([fetch(url, init), timeout]);
-    if (!resp.ok) {
-      let detail = `HTTP ${resp.status}`;
-      try {
-        const errJson = await resp.json();
-        if (errJson?.error?.message) detail = errJson.error.message;
-      } catch (_e) {
-        // 本文なし
-      }
-      const err = new Error(detail);
-      err.httpStatus = resp.status;
-      throw err;
-    }
-    return await resp.json();
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-// このキーで generateContent に使えるテキスト生成モデルの一覧（新しい順ではなくAPIの返却順）
+// このキーで使えるモデルの一覧
 async function fetchAvailableModels(apiKey) {
-  const json = await fetchGeminiJson(
-    `${GEMINI_API_BASE}/models?pageSize=1000`,
-    { method: 'GET', headers: { 'x-goog-api-key': apiKey } },
-    GEMINI_LIST_TIMEOUT_MS
-  );
-  const excluded = /tts|image|embedding|live|audio|veo|imagen|aqa|robotics|computer-use|native|learnlm|gemma/i;
-  return (json?.models || [])
-    .filter((m) => (m.supportedGenerationMethods || []).includes('generateContent'))
-    .map((m) => ({ id: String(m.name || '').replace(/^models\//, ''), label: m.displayName || '' }))
-    .filter((m) => m.id.startsWith('gemini') && !excluded.test(m.id));
+  const client = makeClaudeClient(apiKey);
+  const models = [];
+  for await (const m of client.models.list({ limit: 100 }, { timeout: AI_LIST_TIMEOUT_MS })) {
+    if (String(m.id).startsWith('claude-')) models.push({ id: m.id, label: m.display_name || '' });
+    if (models.length >= 100) break;
+  }
+  return models;
 }
 
-// 一覧から推奨モデルを選ぶ：安定版のFlash（lite以外）で最もバージョンが新しいもの
+// 推奨モデル：既定の Haiku 5.5、なければ一覧の中の Haiku、なければ先頭
 function pickRecommendedModel(models) {
   if (!models.length) return null;
-  const version = (id) => {
-    const m = id.match(/gemini-(\d+(?:\.\d+)?)/);
-    return m ? parseFloat(m[1]) : 0;
-  };
-  const isUnstable = (id) => /preview|exp|latest/.test(id);
-  const tiers = [
-    (id) => /flash/.test(id) && !/lite/.test(id) && !isUnstable(id),
-    (id) => id === DEFAULT_GEMINI_MODEL,
-    (id) => /flash/.test(id) && !isUnstable(id),
-    (id) => /flash/.test(id),
-    () => true,
-  ];
-  for (const match of tiers) {
-    const hits = models.filter((m) => match(m.id));
-    if (hits.length) return hits.sort((a, b) => version(b.id) - version(a.id))[0].id;
+  return (
+    models.find((m) => m.id === DEFAULT_AI_MODEL)?.id ||
+    models.find((m) => /haiku/.test(m.id))?.id ||
+    models[0].id
+  );
+}
+
+// Claude を1回呼び、応答そのものを返す（停止理由の確認込み）
+async function callClaude(prompt, responseSchema, settings, timeoutMs, maxTokens = AI_MAX_TOKENS) {
+  if (!settings.apiKey) {
+    const e = new Error('APIキー未設定');
+    e.code = 'no_key';
+    throw e;
   }
-  return null;
-}
-
-// 思考モデルは既定だと長く考えて応答が遅くなる（ゲーム中の長文生成でタイムアウトする）ため、
-// 世代に合わせて思考を軽くする。受け付けないモデルは記録して以後は送らない。
-const thinkingUnsupportedModels = new Set();
-
-function buildThinkingConfig(modelName) {
-  if (thinkingUnsupportedModels.has(modelName)) return null;
-  if (/^gemini-2\.5-flash/.test(modelName)) return { thinkingBudget: 0 };
-  if (/^gemini-2\.5-pro/.test(modelName)) return { thinkingBudget: 128 };
-  const m = modelName.match(/^gemini-(\d+)/);
-  if (m && Number(m[1]) >= 3) return { thinkingLevel: 'low' };
-  if (/latest/.test(modelName)) return { thinkingLevel: 'low' };
-  return null;
-}
-
-async function requestGemini(prompt, responseSchema, settings, timeoutMs = GEMINI_TIMEOUT_MS) {
-  const { apiKey, model } = settings;
-  const useOwnKey = Boolean(apiKey);
-  const modelName = useOwnKey ? model : CANVAS_GEMINI_MODEL;
-  const url = useOwnKey
-    ? `${GEMINI_API_BASE}/models/${encodeURIComponent(modelName)}:generateContent`
-    : `${GEMINI_API_BASE}/models/${modelName}:generateContent?key=`;
-
-  const generationConfig = {
-    responseMimeType: 'application/json',
-    responseSchema,
-    temperature: 0.85,
-    // 思考トークンも出力上限に含まれるため、自前キー利用時は余裕を持たせる
-    maxOutputTokens: useOwnKey ? 8192 : 1600,
+  const client = makeClaudeClient(settings.apiKey);
+  const params = {
+    model: settings.model || DEFAULT_AI_MODEL,
+    max_tokens: maxTokens,
+    output_config: {
+      effort: AI_EFFORT,
+      ...(responseSchema ? { format: { type: 'json_schema', schema: toClaudeJsonSchema(responseSchema) } } : {}),
+    },
+    messages: [{ role: 'user', content: prompt }],
   };
-  const thinkingConfig = useOwnKey ? buildThinkingConfig(modelName) : null;
-  if (thinkingConfig) generationConfig.thinkingConfig = thinkingConfig;
-
-  const headers = { 'Content-Type': 'application/json' };
-  if (useOwnKey) headers['x-goog-api-key'] = apiKey;
-
-  const send = (config) =>
-    fetchGeminiJson(
-      url,
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: config }),
-      },
-      timeoutMs
-    );
-
-  let json;
+  let response;
   try {
-    json = await send(generationConfig);
+    response = await client.messages.create(params, { timeout: timeoutMs });
   } catch (err) {
-    // モデルが思考設定を受け付けない場合は、設定を外して1回だけ再試行し、以後はそのモデルで送らない
-    if (!thinkingConfig || err?.httpStatus !== 400 || !/think/i.test(err?.message || '')) throw err;
-    thinkingUnsupportedModels.add(modelName);
-    const { thinkingConfig: _omit, ...withoutThinking } = generationConfig;
-    json = await send(withoutThinking);
+    if (err instanceof Anthropic.APIConnectionTimeoutError) err.timeoutMs = timeoutMs;
+    if (typeof err?.status === 'number') err.httpStatus = err.status;
+    throw err;
   }
-  const candidate = json?.candidates?.[0];
-  // 思考モデルは thought パートを含むことがあるため除外して連結する
-  const rawText = candidate?.content?.parts
-    ?.filter((p) => !p.thought)
-    .map((p) => p.text || '')
+  if (response.stop_reason === 'refusal' || response.stop_reason === 'max_tokens') {
+    const e = new Error(response.stop_reason);
+    e.code = response.stop_reason;
+    throw e;
+  }
+  return response;
+}
+
+// 応答の本文（JSON 指定なら解析したオブジェクト）を返す
+async function requestAI(prompt, responseSchema, settings, timeoutMs = AI_TIMEOUT_MS) {
+  const response = await callClaude(prompt, responseSchema, settings, timeoutMs);
+  // 思考ブロックが先に来ることがあるので、種類で本文を探す
+  const text = response.content
+    .filter((b) => b.type === 'text')
+    .map((b) => b.text)
     .join('');
-  if (!rawText) {
-    throw new Error(`空の応答が返りました（${candidate?.finishReason || json?.promptFeedback?.blockReason || '理由不明'}）`);
-  }
+  if (!text) throw new Error('空の応答が返りました');
+  if (!responseSchema) return text;
   try {
-    return JSON.parse(rawText);
+    return JSON.parse(text);
   } catch (_e) {
-    throw new Error(`応答のJSONを解析できませんでした（${candidate?.finishReason || '理由不明'}）`);
+    throw new Error('応答のJSONを解析できませんでした');
   }
 }
 
@@ -769,59 +736,42 @@ async function recoverModelSetting(settings) {
   return next;
 }
 
-// 自前キー利用時、モデルが404なら自動で選び直して1回だけ再試行する
-// 一時的なサーバー側エラー（混雑など）。少し待てば通ることが多い
-function isTransientGeminiError(err) {
-  return [500, 502, 503, 504].includes(err?.httpStatus);
+// 一時的なサーバー側エラー（混雑など）
+function isTransientAIError(err) {
+  return [500, 502, 503, 504, 529].includes(err?.status ?? err?.httpStatus);
 }
 
-// 応答なし（タイムアウト）。同じモデルでの再試行はせず、別モデルを1回試す
-function isTimeoutGeminiError(err) {
-  return err?.name === 'TimeoutError';
+// 応答なし（タイムアウト）
+function isTimeoutAIError(err) {
+  return err instanceof Anthropic.APIConnectionTimeoutError || err?.name === 'TimeoutError';
 }
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-// 一時的なエラーなら間隔を空けて最大2回まで再試行する
-async function requestGeminiWithRetry(prompt, responseSchema, settings, timeoutMs = GEMINI_TIMEOUT_MS) {
-  const delays = [1500, 4000];
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      return await requestGemini(prompt, responseSchema, settings, timeoutMs);
-    } catch (err) {
-      if (!isTransientGeminiError(err) || attempt >= delays.length) throw err;
-      await sleep(delays[attempt]);
-    }
-  }
+// 再試行は SDK が行うので、そのまま呼ぶ
+async function requestAIWithRetry(prompt, responseSchema, settings, timeoutMs = AI_TIMEOUT_MS) {
+  return requestAI(prompt, responseSchema, settings, timeoutMs);
 }
 
-// 混雑時の代替モデル：同じ世代の lite → 他の安定版 Flash → その他の順
+// 混雑時の代替モデル：割高なモデルに勝手に切り替えないよう、別の Haiku だけを候補にする
 function pickOverloadFallbackModel(models, currentModel) {
-  const others = models.filter((m) => m.id !== currentModel && !/preview|exp/.test(m.id));
-  const family = (currentModel.match(/^gemini-\d+(?:\.\d+)?/) || [''])[0];
-  return (
-    others.find((m) => family && m.id.startsWith(family) && /lite/.test(m.id))?.id ||
-    pickRecommendedModel(others.filter((m) => /flash/.test(m.id))) ||
-    pickRecommendedModel(others)
-  );
+  return models.find((m) => m.id !== currentModel && /haiku/.test(m.id))?.id || null;
 }
 
-// 自前キー利用時の復旧つきリクエスト
+// 復旧つきリクエスト
 // - 404（モデル廃止）：利用可能なモデルを選び直して保存し、再試行
-// - 503など（混雑）：再試行しても駄目なら、その回だけ別モデルで生成（設定は変えない）
-async function requestGeminiWithModelRecovery(prompt, responseSchema, settings, timeoutMs = GEMINI_TIMEOUT_MS) {
+// - 混雑・応答なし：その回だけ別の Haiku で生成（設定は変えない）
+async function requestAIWithModelRecovery(prompt, responseSchema, settings, timeoutMs = AI_TIMEOUT_MS) {
   try {
-    const result = await requestGeminiWithRetry(prompt, responseSchema, settings, timeoutMs);
+    const result = await requestAIWithRetry(prompt, responseSchema, settings, timeoutMs);
     return { result, model: settings.model, switchedFrom: null, temporary: false };
   } catch (err) {
     if (!settings.apiKey) throw err;
-    if (err?.httpStatus === 404) {
+    if ((err?.status ?? err?.httpStatus) === 404) {
       const next = await recoverModelSetting(settings);
       if (!next) throw err;
-      const result = await requestGeminiWithRetry(prompt, responseSchema, { ...settings, model: next }, timeoutMs);
+      const result = await requestAIWithRetry(prompt, responseSchema, { ...settings, model: next }, timeoutMs);
       return { result, model: next, switchedFrom: settings.model, temporary: false };
     }
-    if (isTransientGeminiError(err) || isTimeoutGeminiError(err)) {
+    if (isTransientAIError(err) || isTimeoutAIError(err)) {
       let fallback = null;
       try {
         fallback = pickOverloadFallbackModel(await fetchAvailableModels(settings.apiKey), settings.model);
@@ -829,22 +779,22 @@ async function requestGeminiWithModelRecovery(prompt, responseSchema, settings, 
         // 一覧が取れなければ元のエラーを返す
       }
       if (!fallback) throw err;
-      const result = await requestGemini(prompt, responseSchema, { ...settings, model: fallback }, timeoutMs);
+      const result = await requestAI(prompt, responseSchema, { ...settings, model: fallback }, timeoutMs);
       return { result, model: fallback, switchedFrom: settings.model, temporary: true };
     }
     throw err;
   }
 }
 
-async function callGeminiWithFallback(rawPrompt, responseSchema, fallbackFn) {
+async function callAIWithFallback(rawPrompt, responseSchema, fallbackFn) {
   const settings = loadAiSettings();
   const prompt = withWorldBible(rawPrompt);
   const startedAt = Date.now();
   const elapsed = () => `${((Date.now() - startedAt) / 1000).toFixed(1)}秒`;
   try {
-    const { result, model, temporary } = await requestGeminiWithModelRecovery(prompt, responseSchema, settings);
+    const { result, model, temporary } = await requestAIWithModelRecovery(prompt, responseSchema, settings);
     const modelLabel = temporary ? `${model}（${settings.model}が混雑・応答なしのため一時使用）` : model;
-    setAiStatus({ state: 'ok', message: settings.apiKey ? `${modelLabel}・${elapsed()}` : 'Canvas' });
+    setAiStatus({ state: 'ok', message: `${modelLabel}・${elapsed()}` });
     return result;
   } catch (err) {
     setAiStatus({
@@ -858,7 +808,7 @@ async function callGeminiWithFallback(rawPrompt, responseSchema, fallbackFn) {
 }
 
 // ---------------------------------------------------------------------------
-// 接続診断：段階・モデル・設定ごとに所要時間と結果を記録する（キーは結果に含めない）
+// 接続診断：段階・設定ごとに所要時間と結果を記録する（キーは結果に含めない）
 // ---------------------------------------------------------------------------
 const DIAG_TIMEOUT_MS = 20000;
 
@@ -879,38 +829,19 @@ function describeDiagEnvironment() {
 
 // 1回分の生成テスト。結果は表示用の1行にまとめる
 async function runDiagGeneration(apiKey, model, variant) {
-  const generationConfig = { maxOutputTokens: 256 };
-  if (variant !== 'minimal') {
-    const thinking = buildThinkingConfig(model);
-    if (thinking) generationConfig.thinkingConfig = thinking;
-  }
-  let prompt = '「OK」とだけ返してください。';
-  if (variant === 'game') {
-    generationConfig.responseMimeType = 'application/json';
-    generationConfig.responseSchema = { type: 'OBJECT', properties: { message: { type: 'STRING' } }, required: ['message'] };
-    generationConfig.maxOutputTokens = 8192;
-    prompt = '接続確認です。message に「接続成功」とだけ入れたJSONを返してください。';
-  }
-  const label = { minimal: '最小', thinking: '思考設定のみ', game: 'ゲーム設定' }[variant];
+  const label = { minimal: '最小', game: 'ゲーム設定（JSON形式）' }[variant];
+  const schema =
+    variant === 'game' ? { type: 'OBJECT', properties: { message: { type: 'STRING' } }, required: ['message'] } : null;
+  const prompt = variant === 'game' ? '接続確認です。message に「接続成功」とだけ入れたJSONを返してください。' : '「OK」とだけ返してください。';
   const started = Date.now();
   const secs = () => `${((Date.now() - started) / 1000).toFixed(1)}秒`;
   try {
-    const json = await fetchGeminiJson(
-      `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:generateContent`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig }),
-      },
-      DIAG_TIMEOUT_MS
-    );
-    const cand = json?.candidates?.[0];
-    const text = (cand?.content?.parts || []).filter((part) => !part.thought).map((part) => part.text || '').join('');
-    const u = json?.usageMetadata || {};
-    return `○ ${model}［${label}］${secs()}｜終了:${cand?.finishReason || '不明'}｜思考${u.thoughtsTokenCount || 0}/出力${u.candidatesTokenCount || 0}トークン｜「${text.slice(0, 24)}」`;
+    const response = await callClaude(prompt, schema, { apiKey, model }, DIAG_TIMEOUT_MS, 2048);
+    const text = response.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
+    const u = response.usage || {};
+    return `○ ${model}［${label}］${secs()}｜終了:${response.stop_reason}｜入力${u.input_tokens || 0}/出力${u.output_tokens || 0}トークン｜「${text.slice(0, 24)}」`;
   } catch (err) {
-    const detail = err?.httpStatus ? `HTTP ${err.httpStatus}：${String(err.message).slice(0, 80)}` : describeAiError(err);
-    return `× ${model}［${label}］${secs()}｜${detail}`;
+    return `× ${model}［${label}］${secs()}｜${describeAiError(err)}`;
   }
 }
 
@@ -943,7 +874,7 @@ function AiSettingsPanel() {
       // 1. このキーで使えるモデル一覧を取得（キーの有効性確認も兼ねる）
       const models = await fetchAvailableModels(apiKey);
       setAvailableModels(models);
-      const requested = modelInput.trim() || DEFAULT_GEMINI_MODEL;
+      const requested = modelInput.trim() || DEFAULT_AI_MODEL;
       const inList = models.some((m) => m.id === requested);
       const model = inList || models.length === 0 ? requested : pickRecommendedModel(models) || requested;
       const autoNote = model !== requested ? `「${requested}」は利用できないため「${model}」を自動選択しました。` : '';
@@ -954,11 +885,11 @@ function AiSettingsPanel() {
       setModelInput(model);
       stage = 'テスト生成';
       stageModel = model;
-      const { result: res, model: usedModel, switchedFrom, temporary } = await requestGeminiWithModelRecovery(
+      const { result: res, model: usedModel, switchedFrom, temporary } = await requestAIWithModelRecovery(
         '接続確認です。message に「接続成功」とだけ入れたJSONを返してください。',
         { type: 'OBJECT', properties: { message: { type: 'STRING' } }, required: ['message'] },
         settings,
-        GEMINI_SHORT_TIMEOUT_MS
+        AI_SHORT_TIMEOUT_MS
       );
       if (switchedFrom && !temporary) setModelInput(usedModel);
       const switchNote = !switchedFrom
@@ -1018,8 +949,8 @@ function AiSettingsPanel() {
     const dialogue = settings.dialogueModel || pickDialogueModel(models, settings.model);
     const targets = [...new Set([settings.model, dialogue].filter(Boolean))];
     for (const model of targets) {
-      for (const variant of ['minimal', 'thinking', 'game']) {
-        push(`… ${model}［${{ minimal: '最小', thinking: '思考設定のみ', game: 'ゲーム設定' }[variant]}］を試しています`);
+      for (const variant of ['minimal', 'game']) {
+        push(`… ${model}［${{ minimal: '最小', game: 'ゲーム設定（JSON形式）' }[variant]}］を試しています`);
         const line = await runDiagGeneration(settings.apiKey, model, variant);
         lines.pop();
         push(line);
@@ -1041,7 +972,7 @@ function AiSettingsPanel() {
   const handleClear = () => {
     saveAiSettings({ apiKey: '' });
     setKeyInput('');
-    setModelInput(DEFAULT_GEMINI_MODEL);
+    setModelInput(DEFAULT_AI_MODEL);
     setDialogueModelInput('');
     setConfirmClear(false);
     setTestResult({ ok: true, text: 'APIキーを削除しました。AI生成は定型文に切り替わります' });
@@ -1059,7 +990,7 @@ function AiSettingsPanel() {
   return (
     <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2">
       <div className="flex items-center justify-between gap-2">
-        <h3 className="font-extrabold text-slate-200">AI設定（Gemini）</h3>
+        <h3 className="font-extrabold text-slate-200">AI設定（Claude）</h3>
         <span
           className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${
             hasKey ? 'bg-emerald-950 border-emerald-500/50 text-emerald-200' : 'bg-slate-800 border-slate-600 text-slate-300'
@@ -1069,7 +1000,7 @@ function AiSettingsPanel() {
         </span>
       </div>
       <p className="text-[11px] text-slate-400 leading-relaxed">
-        Google AI StudioのAPIキーを入れると、会話・夜の物語・戦闘描写・掲示板更新がAIで生成されます。キーはこのブラウザ内にだけ保存され、次回起動時も自動で使われます（セーブデータのJSON書き出しには含まれません）。
+        Claude Console（platform.claude.com）で発行したAPIキーを入れると、会話・夜の物語・戦闘描写・掲示板更新などがAI（既定はClaude Haiku 5.5）で生成されます。料金はClaude Consoleのアカウントに請求されます。キーはこのブラウザ内にだけ保存され、次回起動時も自動で使われます（セーブデータのJSON書き出しには含まれません）。
       </p>
       <form onSubmit={handleSaveAndTest} className="space-y-2">
         <label htmlFor="ai-api-key" className="block text-[11px] font-bold text-slate-300">
@@ -1083,7 +1014,7 @@ function AiSettingsPanel() {
             onChange={(e) => setKeyInput(e.target.value)}
             autoComplete="off"
             spellCheck={false}
-            placeholder="AIza..."
+            placeholder="sk-ant-..."
             className="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-[12px] text-slate-100 font-mono"
           />
           <button
@@ -1119,7 +1050,7 @@ function AiSettingsPanel() {
             onChange={(e) => setModelInput(e.target.value)}
             autoComplete="off"
             spellCheck={false}
-            placeholder={DEFAULT_GEMINI_MODEL}
+            placeholder={DEFAULT_AI_MODEL}
             className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-[12px] text-slate-100 font-mono"
           />
         )}
@@ -1202,7 +1133,7 @@ function AiSettingsPanel() {
           </button>
         </div>
         <p className="text-[10px] text-slate-500">
-          モデルごと・設定ごとに Gemini の応答時間を測ります。結果にAPIキーは含まれません。
+          モデルごと・設定ごとに Claude の応答時間を測ります。結果にAPIキーは含まれません。
         </p>
         {diagLines.length > 0 && (
           <>
@@ -1561,25 +1492,14 @@ function normalizeSceneResult(res, spec) {
   return { atmosphere: clean(res?.atmosphere).slice(0, 120), lines };
 }
 
-// 会話劇用モデル：同じ世代の lite → 安定版 lite の最新 → メインモデル
+// 会話劇用モデル：既定の Haiku 5.5 が最安なので、指定がなければメインのモデルを使う
 function pickDialogueModel(models, mainModel) {
-  const stable = models.filter((m) => !/preview|exp/.test(m.id));
-  const family = (mainModel.match(/^gemini-\d+(?:\.\d+)?/) || [''])[0];
-  const sameFamilyLite = stable.find((m) => family && m.id === `${family}-flash-lite`);
-  if (sameFamilyLite) return sameFamilyLite.id;
-  return pickRecommendedModel(stable.filter((m) => /flash-lite/.test(m.id))) || mainModel;
+  return mainModel;
 }
 
 async function resolveDialogueModel(settings) {
   if (!settings.apiKey) return null;
-  if (settings.dialogueModel) return settings.dialogueModel;
-  try {
-    const picked = pickDialogueModel(await fetchAvailableModels(settings.apiKey), settings.model);
-    saveAiSettings({ dialogueModel: picked });
-    return picked;
-  } catch (_e) {
-    return settings.model;
-  }
+  return settings.dialogueModel || settings.model;
 }
 
 // 場面の会話を生成する。成功時 { atmosphere, lines, model }、失敗時は例外
@@ -1593,18 +1513,18 @@ async function generateSceneDialogue(spec) {
   try {
     let res;
     try {
-      res = await requestGeminiWithRetry(prompt, schema, { ...settings, model }, GEMINI_SHORT_TIMEOUT_MS);
+      res = await requestAIWithRetry(prompt, schema, { ...settings, model }, AI_SHORT_TIMEOUT_MS);
     } catch (err) {
       if (!settings.apiKey) throw err;
       if (err?.httpStatus === 404) {
         // 会話劇用モデルが廃止された：自動選択をやり直して1回だけ再試行
         saveAiSettings({ dialogueModel: '' });
         model = (await resolveDialogueModel({ ...settings, dialogueModel: '' })) || settings.model;
-        res = await requestGemini(prompt, schema, { ...settings, model }, GEMINI_SHORT_TIMEOUT_MS);
-      } else if ((isTransientGeminiError(err) || isTimeoutGeminiError(err)) && model !== settings.model) {
+        res = await requestAI(prompt, schema, { ...settings, model }, AI_SHORT_TIMEOUT_MS);
+      } else if ((isTransientAIError(err) || isTimeoutAIError(err)) && model !== settings.model) {
         // 混雑・応答なし：メインモデルで1回だけ試す
         model = settings.model;
-        res = await requestGemini(prompt, schema, { ...settings, model }, GEMINI_SHORT_TIMEOUT_MS);
+        res = await requestAI(prompt, schema, { ...settings, model }, AI_SHORT_TIMEOUT_MS);
       } else {
         throw err;
       }
@@ -2171,12 +2091,12 @@ async function requestDialogueJSON(prompt, schema, label) {
   try {
     let res;
     try {
-      res = await requestGeminiWithRetry(full, schema, { ...settings, model }, GEMINI_SHORT_TIMEOUT_MS);
+      res = await requestAIWithRetry(full, schema, { ...settings, model }, AI_SHORT_TIMEOUT_MS);
     } catch (err) {
       if (!settings.apiKey) throw err;
-      if ((isTransientGeminiError(err) || isTimeoutGeminiError(err) || err?.httpStatus === 404) && model !== settings.model) {
+      if ((isTransientAIError(err) || isTimeoutAIError(err) || err?.httpStatus === 404) && model !== settings.model) {
         model = settings.model;
-        res = await requestGemini(full, schema, { ...settings, model }, GEMINI_SHORT_TIMEOUT_MS);
+        res = await requestAI(full, schema, { ...settings, model }, AI_SHORT_TIMEOUT_MS);
       } else {
         throw err;
       }
@@ -6155,7 +6075,7 @@ export default function App() {
       return { reply, affectionDelta: delta };
     };
 
-    const res = await callGeminiWithFallback(prompt, schema, buildLocalReply);
+    const res = await callAIWithFallback(prompt, schema, buildLocalReply);
     const cleanReply = String(res?.reply || buildLocalReply().reply).replace(/^[「『]|[」』]$/g, '');
     const delta = clamp(Number(res?.affectionDelta) || 3, -10, 10);
 
@@ -6224,7 +6144,7 @@ export default function App() {
       required: ['items'],
     };
 
-    const res = await callGeminiWithFallback(prompt, schema, () => ({
+    const res = await callAIWithFallback(prompt, schema, () => ({
       items: blueprints.map((b) => ({ title: b.title, description: b.description })),
     }));
 
@@ -6476,7 +6396,7 @@ ${combatsText}
       battleReport.allWon
     );
 
-    const res = await callGeminiWithFallback(prompt, schema, () => ({ narrative: fallbackNarrative }));
+    const res = await callAIWithFallback(prompt, schema, () => ({ narrative: fallbackNarrative }));
     const writtenText = (res?.narrative || '').trim() || fallbackNarrative;
 
     const nextSave = safeClone(saveData);
@@ -7046,7 +6966,7 @@ ${combatsText}
       required: ['title', 'story'],
     };
 
-    const res = await callGeminiWithFallback(prompt, schema, () => ({
+    const res = await callAIWithFallback(prompt, schema, () => ({
       title: `${finishedDay}日目の夜：${spot.name}の灯火の下で`,
       story: `${finishedDay}日目の長い一日を終え、${nextSave.profile.name}は「${spot.name}」で静かに息をついた。${logsText}。窓の外には城塞都市の石畳を照らす月明かりが広がり、遠くで夜警の鐘が澄んだ音を響かせている。武具の油を差し、今日の出来事と出会った人々の言葉を思い返しながら、${nextSave.profile.name}は自身の志である「${nextSave.profile.freeText.lifeGoal}」への道を改めて胸に刻み、翌朝の新たな旅立ちに備えて深い眠りについた。`,
     }));

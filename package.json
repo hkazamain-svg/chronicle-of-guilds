@@ -5,6 +5,7 @@
     "build": "bash scripts/build.sh"
   },
   "devDependencies": {
+    "@anthropic-ai/sdk": "^1.15.0",
     "esbuild": "0.24.0",
     "react": "18.3.1",
     "react-dom": "18.3.1",
