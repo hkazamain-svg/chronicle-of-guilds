@@ -5409,7 +5409,7 @@ function MiniBar({ value, max, color }) {
   );
 }
 
-function BattleUnit({ unit, hp, highlight, acting, selectable, onSelect, popup, big }) {
+function BattleUnit({ unit, hp, highlight, acting, selectable, onSelect, popup, big, small }) {
   const down = hp <= 0;
   const hpColor = hp / unit.maxHp > 0.5 ? 'bg-emerald-500' : hp / unit.maxHp > 0.25 ? 'bg-amber-400' : 'bg-red-500';
   return (
@@ -5417,7 +5417,7 @@ function BattleUnit({ unit, hp, highlight, acting, selectable, onSelect, popup, 
       type="button"
       disabled={!selectable}
       onClick={selectable ? onSelect : undefined}
-      className={`relative flex flex-col items-center gap-0.5 ${big ? 'w-28' : 'w-[68px]'} ${down ? 'opacity-40 grayscale' : ''} ${
+      className={`relative flex flex-col items-center gap-0.5 ${big ? 'w-28' : small ? 'w-[58px]' : 'w-[68px]'} ${down ? 'opacity-40 grayscale' : ''} ${
         selectable ? 'animate-pulse' : ''
       }`}
     >
@@ -5426,7 +5426,7 @@ function BattleUnit({ unit, hp, highlight, acting, selectable, onSelect, popup, 
           highlight ? 'ring-2 ring-amber-300 ring-offset-2 ring-offset-[#0f0d0a]' : selectable ? 'ring-2 ring-emerald-400' : ''
         }`}
       >
-        <UnitFace unit={unit} size={big ? 'lg' : 'md'} />
+        <UnitFace unit={unit} size={big ? 'lg' : small ? 'sm' : 'md'} />
       </div>
       <div className={`w-full text-center truncate font-bold ${big ? 'text-[11px]' : 'text-[10px]'} text-slate-200`}>{unit.name}</div>
       <MiniBar value={hp} max={unit.maxHp} color={unit.side === 'enemy' ? 'bg-red-500' : hpColor} />
@@ -5460,6 +5460,8 @@ const BATTLE_OUTCOME_TEXT = {
 const BATTLE_POP_CSS = `@keyframes cg-pop{0%{transform:translate(-50%,8px) scale(.6);opacity:0}15%{transform:translate(-50%,-6px) scale(1.2);opacity:1}70%{opacity:1}100%{transform:translate(-50%,-26px) scale(1);opacity:0}}.cg-pop{animation:cg-pop 1s ease-out forwards}`;
 
 const cloneBattle = (b) => JSON.parse(JSON.stringify(b));
+const BATTLE_AUTO_KINDS = new Set(['damage', 'heal', 'miss', 'status']);
+const BATTLE_AUTO_STEP_MS = 550;
 
 // 戦闘画面。initial：createBattle で作った状態（途中から再開するときは保存した状態）
 // onUpdate(state, events)：1手ごとに呼ぶ（保存用）。onFinish(state)：「戦闘を終える」
@@ -5480,6 +5482,28 @@ function BattleScreen({ initial, initialEvents = [], title, onUpdate, onFinish, 
       commit(next, startBattle(next, env));
     }
   }, []);
+
+  // 攻撃・回復・効果が通る表示は、続けて同じ種類が来るときだけ自動でテンポよく進める（全体攻撃など）
+  useEffect(() => {
+    const [now, next] = queue;
+    if (!now || !next || !BATTLE_AUTO_KINDS.has(now.kind) || !BATTLE_AUTO_KINDS.has(next.kind)) return undefined;
+    const timer = setTimeout(() => setQueue((q) => (q[0] === now ? q.slice(1) : q)), BATTLE_AUTO_STEP_MS);
+    return () => clearTimeout(timer);
+  }, [queue]);
+
+  // 画面の高さに合わせて大きさを変える（iPhone mini・SEなど背の低い画面では一回り小さく）
+  const [viewH, setViewH] = useState(() => window.innerHeight);
+  useEffect(() => {
+    const onResize = () => setViewH(window.innerHeight);
+    window.addEventListener('resize', onResize);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('resize', onResize);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, []);
+  const compact = viewH < 720;
 
   const cur = queue[0] || null;
   const hpOf = (u) => (cur && cur.hp && cur.hp[u.id] !== undefined ? cur.hp[u.id] : u.hp);
@@ -5537,12 +5561,12 @@ function BattleScreen({ initial, initialEvents = [], title, onUpdate, onFinish, 
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex flex-col bg-[#0f0d0a] text-slate-100 select-none"
-      style={{ paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)' }}
+      className="fixed inset-0 z-[60] flex flex-col bg-[#0f0d0a] text-slate-100 select-none overflow-hidden"
+      style={{ height: '100dvh', paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)' }}
     >
       <style>{BATTLE_POP_CSS}</style>
       {/* 見出しとオート */}
-      <div className="flex items-center gap-2 px-3 pt-2">
+      <div className={`flex items-center gap-2 px-3 ${compact ? 'pt-1' : 'pt-2'}`}>
         <div className="flex-1 min-w-0 text-[11px] font-bold text-amber-200/90 truncate">{title}</div>
         {extraHeader}
         <button
@@ -5558,15 +5582,15 @@ function BattleScreen({ initial, initialEvents = [], title, onUpdate, onFinish, 
       </div>
 
       {/* 行動順（9人先まで） */}
-      <div className="px-2 pt-2">
-        <div className="text-[9px] text-slate-400 mb-0.5 pl-1">行動順 ▶</div>
+      <div className={`px-2 ${compact ? 'pt-1' : 'pt-2'}`}>
+        {!compact && <div className="text-[9px] text-slate-400 mb-0.5 pl-1">行動順 ▶</div>}
         <div className="flex gap-1 justify-center">
           {order.map((id, i) => {
             const u = unitById(battle, id);
             return (
               <div
                 key={`${id}_${i}`}
-                className={`flex-1 max-w-[36px] aspect-[96/136] rounded-[4px] overflow-hidden ${i === 0 ? 'ring-2 ring-amber-300' : ''}`}
+                className={`flex-1 ${compact ? 'max-w-[28px]' : 'max-w-[36px]'} aspect-[96/136] rounded-[4px] overflow-hidden ${i === 0 ? 'ring-2 ring-amber-300' : ''}`}
               >
                 <TimelineFace unit={u} />
               </div>
@@ -5583,7 +5607,7 @@ function BattleScreen({ initial, initialEvents = [], title, onUpdate, onFinish, 
               key={u.id}
               unit={u}
               hp={hpOf(u)}
-              big
+              big={!compact}
               highlight={!cur && battle.actorId === u.id}
               acting={cur && cur.actorId === u.id}
               popup={popupFor(u)}
@@ -5598,6 +5622,7 @@ function BattleScreen({ initial, initialEvents = [], title, onUpdate, onFinish, 
                   key={u.id}
                   unit={u}
                   hp={hpOf(u)}
+                  small={compact}
                   highlight={waitingInput && battle.actorId === u.id}
                   acting={cur && cur.actorId === u.id}
                   popup={popupFor(u)}
@@ -5674,8 +5699,8 @@ function BattleScreen({ initial, initialEvents = [], title, onUpdate, onFinish, 
 
       {/* コマンド欄：味方の番だけ */}
       {cmds && !targeting && (
-        <div className="mx-2 mb-1 flex items-stretch gap-2 rounded-xl bg-slate-900/95 border border-amber-700/50 p-2">
-          <UnitFace unit={actor} size="md" />
+        <div className={`mx-2 mb-1 flex items-stretch gap-2 rounded-xl bg-slate-900/95 border border-amber-700/50 ${compact ? 'p-1.5' : 'p-2'}`}>
+          <UnitFace unit={actor} size={compact ? 'sm' : 'md'} />
           <div className="flex-1 min-w-0 flex flex-col justify-center gap-1 text-[10px] tabular-nums">
             <div className="font-extrabold text-[12px] truncate">{actor.name}</div>
             {[
@@ -5715,7 +5740,7 @@ function BattleScreen({ initial, initialEvents = [], title, onUpdate, onFinish, 
                 key={b.label}
                 type="button"
                 onClick={b.onClick}
-                className={`rounded-lg border px-1 py-1.5 flex flex-col items-center justify-center active:scale-95 ${b.cls}`}
+                className={`rounded-lg border px-1 ${compact ? 'py-1' : 'py-1.5'} flex flex-col items-center justify-center active:scale-95 ${b.cls}`}
               >
                 <span className="text-[13px] font-extrabold leading-tight">{b.label}</span>
                 <span className="text-[9px] text-slate-300 leading-tight">{b.sub}</span>
@@ -5729,7 +5754,9 @@ function BattleScreen({ initial, initialEvents = [], title, onUpdate, onFinish, 
       <button
         type="button"
         onClick={advance}
-        className="mx-2 mb-2 flex items-center gap-2 rounded-xl bg-[#1a1510] border-2 border-amber-800/60 px-2 py-2 min-h-[72px] text-left"
+        className={`battle-dialogue mx-2 mb-2 flex items-center gap-2 rounded-xl bg-[#1a1510] border-2 border-amber-800/60 px-2 text-left ${
+          compact ? 'py-1.5 min-h-[60px]' : 'py-2 min-h-[72px]'
+        }`}
       >
         {faceUnit ? (
           <UnitFace unit={faceUnit} size="sm" />
@@ -5837,7 +5864,7 @@ function demoBattleState() {
         skills: [battleSkill('EN-A1'), battleSkill('EN-B2'), battleSkill('EN-C1'), battleSkill('EN-C2')],
       }),
     ],
-    enemies: [buildEnemyUnit({ name: '大角ウサギの群れの主', level: 4, archetype: 'agile', difficulty: 'normal' }, true, 4)],
+    enemies: [buildEnemyUnit({ name: '大角ウサギの群れの主', level: 3, archetype: 'agile', difficulty: 'normal' }, true, 4)],
     ctx: { formationLabels: { front: '前列', middle: '中列', back: '後列' } },
   });
 }

@@ -367,12 +367,13 @@ function hitEnemy(s, env, u, target, isMagic, mult, minDmg) {
   let dmg = Math.max(minDmg, Math.round(attackPower(s, env, u, isMagic, mult) * spread - enemyDefense(target, isMagic)));
   const crit = rnd(env) < critChance(s, u);
   if (crit) dmg = Math.round(dmg * T.critMult);
-  target.hp = Math.max(0, target.hp - dmg);
   return { dmg, crit };
 }
 
-function reportHit(s, env, u, target, skill, dmg, crit, out, label) {
-  say(s, env, out, u, env.voice && env.voice.attack ? env.voice.attack(u, skill, crit, s.memo) : '');
+// speak=false のときはセリフを出さない（全体攻撃の2体目以降など）
+function reportHit(s, env, u, target, skill, dmg, crit, out, label, speak = true) {
+  if (speak) say(s, env, out, u, env.voice && env.voice.attack ? env.voice.attack(u, skill, crit, s.memo) : '');
+  target.hp = Math.max(0, target.hp - dmg);
   emit(s, out, {
     kind: 'damage',
     targetId: target.id,
@@ -399,11 +400,11 @@ function combo(s, env, u, target, out) {
     player.weaponType === 'magic'
       ? Math.max(3, Math.round(player.attr.int * 0.8 - target.magDef))
       : Math.max(3, Math.round(player.attr.str * 0.7 + player.attr.agi * 0.4 - target.physDef));
-  target.hp = Math.max(0, target.hp - dmg);
   s.keyMoments.push(`${u.name}と${player.name}の連携追撃`);
   s.logs.push(`　↳ 【連携追撃】${player.name}が息を合わせて ${dmg} 追加ダメージ！`);
   emit(s, out, { kind: 'narration', text: `${player.name}の連携追撃！` });
   say(s, env, out, player, `今だ、${u.name}！ 息を合わせて畳み掛けるぞっ！`);
+  target.hp = Math.max(0, target.hp - dmg);
   emit(s, out, { kind: 'damage', targetId: target.id, amount: dmg, crit: false, text: `${target.name}に${dmg}の追撃ダメージ！` });
 }
 
@@ -476,11 +477,12 @@ function doSkill(s, env, u, sk, targetId, out) {
 
   if (eff === 'damage' || eff === 'damage_stun') {
     const targets = sk.target === 'enemies' ? foes : [unitById(s, targetId) && isAlive(unitById(s, targetId)) ? unitById(s, targetId) : foes[0]];
-    for (const t of targets) {
+    targets.forEach((t, i) => {
+      if (!isAlive(t)) return;
       const { dmg, crit } = hitEnemy(s, env, u, t, isMagic, T.skillStatFactor * skillPower(sk), 4);
-      reportHit(s, env, u, t, sk, dmg, crit, out, `《${sk.name}》`);
+      reportHit(s, env, u, t, sk, dmg, crit, out, `《${sk.name}》`, i === 0);
       if (eff === 'damage_stun' && isAlive(t)) tryStun(s, env, u, t, sk, out);
-    }
+    });
     return;
   }
   if (eff === 'charge') {
@@ -498,9 +500,14 @@ function doSkill(s, env, u, sk, targetId, out) {
       const amount = Math.round(
         (t.maxHp * skillAmount(sk)) / 100 * (1 + ((u.passives && u.passives.heal) || 0) / 100) + u.attr.mnd * T.healMndFactor
       );
+      if (env.voice && env.voice.support && t === targets[0]) say(s, env, out, u, env.voice.support(u, targets.length > 1 ? { ...u, id: '_all', name: 'みんな' } : t, sk, s.memo));
       const healed = Math.min(t.maxHp - t.hp, amount);
+      if (healed <= 0) {
+        // 満タンの人：全体回復では何も出さず、1人への回復ではそう伝える
+        if (targets.length === 1) emit(s, out, { kind: 'status', targetId: t.id, text: `${t.name}のHPは満タンだ。` });
+        continue;
+      }
       t.hp += healed;
-      if (env.voice && env.voice.support && targets.length === 1) say(s, env, out, u, env.voice.support(u, t, sk, s.memo));
       emit(s, out, { kind: 'heal', targetId: t.id, amount: healed, text: `${t.name}のHPが${healed}回復！` });
       s.logs.push(`${u.name}の《${sk.name}》で${t.name}のHPが ${healed} 回復。`);
     }
@@ -511,6 +518,7 @@ function doSkill(s, env, u, sk, targetId, out) {
     const targets =
       sk.target === 'allies' ? team : sk.target === 'self' || eff === 'taunt' ? [u] : [chosen && chosen.side === 'ally' && isAlive(chosen) ? chosen : u];
     const turns = durationOf(u, sk);
+    if (env.voice && env.voice.support) say(s, env, out, u, env.voice.support(u, targets[0], sk, s.memo));
     for (const t of targets) {
       if (eff === 'taunt') {
         t.taunt = turns;
@@ -526,7 +534,6 @@ function doSkill(s, env, u, sk, targetId, out) {
         });
       }
     }
-    if (env.voice && env.voice.support) say(s, env, out, u, env.voice.support(u, targets[0], sk, s.memo));
     s.logs.push(`${u.name}の《${sk.name}》。`);
     return;
   }
@@ -534,6 +541,7 @@ function doSkill(s, env, u, sk, targetId, out) {
     const type = eff.slice(7);
     const targets = sk.target === 'enemies' ? foes : [unitById(s, targetId) && isAlive(unitById(s, targetId)) ? unitById(s, targetId) : foes[0]];
     const turns = durationOf(u, sk);
+    say(s, env, out, u, env.voice && env.voice.debuff ? env.voice.debuff(u, targets[0], sk, s.memo) : '');
     for (const t of targets) {
       addEffect(t, type, -1, skillAmount(sk), turns, s);
       emit(s, out, {
@@ -543,7 +551,6 @@ function doSkill(s, env, u, sk, targetId, out) {
         text: `${t.name}の${EFFECT_LABELS[type]}が下がった！（-${Math.round(skillAmount(sk))}%・${turns}回）`,
       });
     }
-    say(s, env, out, u, env.voice && env.voice.debuff ? env.voice.debuff(u, targets[0], sk, s.memo) : '');
     s.logs.push(`${u.name}の《${sk.name}》で${targets.map((t) => t.name).join('・')}が弱った。`);
   }
 }
