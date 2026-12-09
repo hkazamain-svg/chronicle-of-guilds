@@ -18,6 +18,8 @@ EFFECT = {
     '強化:攻撃': 'buff_atk', '強化:防御': 'buff_def', '強化:素早さ': 'buff_spd',
     '弱体:攻撃': 'debuff_atk', '弱体:防御': 'debuff_def', '弱体:素早さ': 'debuff_spd', '弱体:命中': 'debuff_hit',
     '挑発': 'taunt',
+    'ダメージ＋弱体:攻撃': 'damage_debuff_atk', 'ダメージ＋弱体:防御': 'damage_debuff_def',
+    'ダメージ＋弱体:素早さ': 'damage_debuff_spd', 'ダメージ＋弱体:命中': 'damage_debuff_hit',
     '（パッシブ）能力上昇': 'p_stats', '（パッシブ）最大HP上昇': 'p_maxhp', '（パッシブ）会心率上昇': 'p_crit',
     '（パッシブ）回復量上昇': 'p_heal', '（パッシブ）効果の持続＋': 'p_duration',
 }

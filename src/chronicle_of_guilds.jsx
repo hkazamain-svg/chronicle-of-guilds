@@ -559,7 +559,7 @@ const AI_TIMEOUT_MS = 90000; // 夜の物語など長文の上限
 const AI_LIST_TIMEOUT_MS = 20000; // モデル一覧の取得
 const AI_SHORT_TIMEOUT_MS = 30000; // 接続テスト・会話劇など短い生成
 // 画面に表示する版。ブラウザが古い版を表示していないか確認するために使う
-const APP_BUILD = '2026-12-09 #21';
+const APP_BUILD = '2026-12-09 #22';
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
@@ -4553,6 +4553,10 @@ const SKILL_EFFECT_LABELS = {
   debuff_spd: '素早さ弱体',
   debuff_hit: '命中弱体',
   taunt: '挑発',
+  damage_debuff_atk: '攻撃＋攻撃弱体',
+  damage_debuff_def: '攻撃＋防御弱体',
+  damage_debuff_spd: '攻撃＋素早さ弱体',
+  damage_debuff_hit: '攻撃＋命中弱体',
 };
 const SKILL_TARGET_LABELS = { enemy: '敵1体', enemies: '敵全体', ally: '味方1人', allies: '味方全員', self: '自分' };
 
@@ -4562,7 +4566,7 @@ function skillEffectSummary(sk) {
   if (isOffensiveSkill(sk)) parts.push(`威力×${skillPower(sk).toFixed(2)}`);
   if (sk.effect === 'damage_stun') parts.push(`気絶${Math.round(skillChance(sk))}%`);
   if (sk.effect === 'heal') parts.push(`最大HPの${Math.round(skillAmount(sk))}%`);
-  if (/^(buff|debuff)_/.test(sk.effect)) parts.push(`${Math.round(skillAmount(sk))}%・${sk.turns || 3}回`);
+  if (/^(buff|debuff|damage_debuff)_/.test(sk.effect)) parts.push(`${Math.round(skillAmount(sk))}%・${sk.turns || 3}回`);
   if (sk.effect === 'taunt') parts.push(`${sk.turns || 3}回`);
   return parts.join('／');
 }

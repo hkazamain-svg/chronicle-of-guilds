@@ -61,8 +61,9 @@ export function skillAmount(sk) {
 export function skillChance(sk) {
   return (sk.chance || 0) + (sk.chanceGrowth || 0) * ((sk.level || 1) - 1);
 }
+// 攻撃系：ダメージ・ダメージ＋気絶・溜め・ダメージ＋弱体（damage_debuff_atk など）
 const OFFENSIVE = new Set(['damage', 'damage_stun', 'charge']);
-export const isOffensiveSkill = (sk) => OFFENSIVE.has(sk.effect);
+export const isOffensiveSkill = (sk) => OFFENSIVE.has(sk.effect) || String(sk.effect || '').startsWith('damage_debuff_');
 
 // ---------------------------------------------------------------------------
 // 効果（強化・弱体）
@@ -371,7 +372,7 @@ function hitEnemy(s, env, u, target, isMagic, mult, minDmg) {
 }
 
 // speak=false のときはセリフを出さない（全体攻撃の2体目以降など）
-function reportHit(s, env, u, target, skill, dmg, crit, out, label, speak = true) {
+function reportHit(s, env, u, target, skill, dmg, crit, out, label, speak = true, onHit = null) {
   if (speak) say(s, env, out, u, env.voice && env.voice.attack ? env.voice.attack(u, skill, crit, s.memo) : '');
   target.hp = Math.max(0, target.hp - dmg);
   emit(s, out, {
@@ -383,6 +384,7 @@ function reportHit(s, env, u, target, skill, dmg, crit, out, label, speak = true
   });
   s.logs.push(`${u.name}の${label}！ ${crit ? '【会心】' : ''}${target.name}に ${dmg} ダメージ（残HP ${target.hp}/${target.maxHp}）`);
   if (crit || skill) s.keyMoments.push(`${u.name}の${crit ? '会心の' : ''}${label}（${dmg}ダメージ）`);
+  if (onHit) onHit(); // 気絶・弱体など、当たった直後の効果（声援・連携追撃より先に出す）
   if (crit && isAlive(target) && rnd(env) < 0.5) {
     const others = allies(s).filter((a) => isAlive(a) && a.id !== u.id);
     const cheer = others.length ? pick(env, others) : s.ctx.escort;
@@ -475,13 +477,25 @@ function doSkill(s, env, u, sk, targetId, out) {
   const isMagic = sk.resource === 'mp';
   const eff = sk.effect;
 
-  if (eff === 'damage' || eff === 'damage_stun') {
+  if (eff === 'damage' || eff === 'damage_stun' || eff.startsWith('damage_debuff_')) {
+    const debuffType = eff.startsWith('damage_debuff_') ? eff.slice('damage_debuff_'.length) : null;
     const targets = sk.target === 'enemies' ? foes : [unitById(s, targetId) && isAlive(unitById(s, targetId)) ? unitById(s, targetId) : foes[0]];
     targets.forEach((t, i) => {
       if (!isAlive(t)) return;
       const { dmg, crit } = hitEnemy(s, env, u, t, isMagic, T.skillStatFactor * skillPower(sk), 4);
-      reportHit(s, env, u, t, sk, dmg, crit, out, `《${sk.name}》`, i === 0);
-      if (eff === 'damage_stun' && isAlive(t)) tryStun(s, env, u, t, sk, out);
+      reportHit(s, env, u, t, sk, dmg, crit, out, `《${sk.name}》`, i === 0, () => {
+        if (eff === 'damage_stun' && isAlive(t)) tryStun(s, env, u, t, sk, out);
+        if (debuffType && isAlive(t)) {
+          const turns = durationOf(u, sk);
+          addEffect(t, debuffType, -1, skillAmount(sk), turns, s);
+          emit(s, out, {
+            kind: 'status',
+            targetId: t.id,
+            debuff: debuffType,
+            text: `${t.name}の${EFFECT_LABELS[debuffType]}が下がった！（-${Math.round(skillAmount(sk))}%・${turns}回）`,
+          });
+        }
+      });
     });
     return;
   }
