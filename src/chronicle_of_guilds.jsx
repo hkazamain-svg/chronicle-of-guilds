@@ -551,7 +551,7 @@ const AI_TIMEOUT_MS = 90000; // 夜の物語など長文の上限
 const AI_LIST_TIMEOUT_MS = 20000; // モデル一覧の取得
 const AI_SHORT_TIMEOUT_MS = 30000; // 接続テスト・会話劇など短い生成
 // 画面に表示する版。ブラウザが古い版を表示していないか確認するために使う
-const APP_BUILD = '2026-12-09 #19';
+const APP_BUILD = '2026-12-09 #20';
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
@@ -5880,7 +5880,7 @@ export function BattleDemo() {
     <BattleScreen
       key={round}
       initial={initial}
-      title="【試作】群れの主との対決（仮のデータ）"
+      title={`【試作 ${APP_BUILD.split(' ').pop()}】群れの主との対決`}
       onFinish={restart}
       extraHeader={
         <button type="button" onClick={restart} className="px-2 py-1 rounded-full text-[10px] border border-slate-600 bg-slate-800">
