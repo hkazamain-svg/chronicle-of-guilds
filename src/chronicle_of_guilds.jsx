@@ -283,7 +283,7 @@ const STORY_THEMES = {
   },
 };
 
-// 回復：宿はHP・SP・MPとも全快、野営は最大値の60%まで（すでにそれ以上ならそのまま）
+// 回復：宿も野営も、HP・SP・MPとも全快
 const LODGING_SPOTS = [
   {
     id: 'inn_cheap_horse',
@@ -334,9 +334,9 @@ const LODGING_SPOTS = [
     id: 'camp_roadside',
     name: '街道脇の焚き火野営',
     cost: 500,
-    hpRate: 0.6,
-    spRate: 0.6,
-    mpRate: 0.6,
+    hpRate: 1.0,
+    spRate: 1.0,
+    mpRate: 1.0,
     buffLabel: '翌日：探索ダイス判定+1（野戦の勘）',
     buffType: 'scout_sense',
     desc: '薪代500円。夜風にあたりながら火を囲む標準的な野営。',
@@ -345,9 +345,9 @@ const LODGING_SPOTS = [
     id: 'camp_stealth',
     name: '岩陰の無灯火警戒野営',
     cost: 0,
-    hpRate: 0.6,
-    spRate: 0.6,
-    mpRate: 0.6,
+    hpRate: 1.0,
+    spRate: 1.0,
+    mpRate: 1.0,
     buffLabel: '翌日：会心率+12%（研ぎ澄まされた警戒心）',
     buffType: 'ambush_edge',
     desc: '費用0円。火を焚かず一睡もせず周囲を警戒する過酷な野営。',
@@ -560,7 +560,7 @@ const AI_TIMEOUT_MS = 90000; // 夜の物語など長文の上限
 const AI_LIST_TIMEOUT_MS = 20000; // モデル一覧の取得
 const AI_SHORT_TIMEOUT_MS = 30000; // 接続テスト・会話劇など短い生成
 // 画面に表示する版。ブラウザが古い版を表示していないか確認するために使う
-const APP_BUILD = '2026-12-09 #23';
+const APP_BUILD = '2026-12-09 #24';
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
