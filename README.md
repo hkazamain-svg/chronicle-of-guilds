@@ -22,3 +22,15 @@ npm run build   # src/ から index.html を生成
 python3 scripts/import_story.py   # src/story.generated.json を生成
 npm run build
 ```
+
+## スキル表と戦闘
+
+`design/skill_draft.xlsx`（職種・スキルツリー・スキルポイントのルール）を編集したら、次でゲーム用のデータを作り直す。
+
+```sh
+python3 scripts/import_skills.py  # src/skills.generated.json を生成
+npm run build
+```
+
+戦闘の計算は `src/battle_engine.js`（画面を持たない部品）、仕様は `design/battle_spec.md`。
+戦闘画面だけを仮データで試すときは `index.html?demo=battle` を開く。

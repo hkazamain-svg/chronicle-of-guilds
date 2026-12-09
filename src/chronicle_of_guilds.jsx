@@ -19,17 +19,19 @@ import {
   skillAmount,
   skillPower,
   skillChance,
+  toCombatResult,
 } from './battle_engine.js';
 
 // ============================================================================
 // 1. マスターデータ・世界観定義（中世ヨーロッパ風ファンタジー・日本円基準）
 // ============================================================================
-const SAVE_KEY = 'chronicle_of_guilds_v4_save';
+const SAVE_KEY = 'chronicle_of_guilds_v5_save';
+const LEGACY_SAVE_KEY = 'chronicle_of_guilds_v4_save'; // カウントタイムバトル以前のセーブ（読み込まない・消さない）
 const BACKUP_KEYS = [
-  'chronicle_of_guilds_v4_bak1',
-  'chronicle_of_guilds_v4_bak2',
-  'chronicle_of_guilds_v4_bak3',
-  'chronicle_of_guilds_v4_bak4',
+  'chronicle_of_guilds_v5_bak1',
+  'chronicle_of_guilds_v5_bak2',
+  'chronicle_of_guilds_v5_bak3',
+  'chronicle_of_guilds_v5_bak4',
 ];
 
 const RANK_LABELS = [
@@ -134,6 +136,12 @@ const ROLE_META = {
     label: '治癒神官',
     defaultFormation: 'back',
     weights: { str: 0.7, vit: 0.9, agi: 0.9, int: 1.15, mnd: 1.45, luk: 1.0 },
+  },
+  enchanter: {
+    id: 'enchanter',
+    label: '付与術師',
+    defaultFormation: 'back',
+    weights: { str: 0.7, vit: 0.85, agi: 1.15, int: 1.2, mnd: 1.3, luk: 1.05 },
   },
 };
 
@@ -551,7 +559,7 @@ const AI_TIMEOUT_MS = 90000; // 夜の物語など長文の上限
 const AI_LIST_TIMEOUT_MS = 20000; // モデル一覧の取得
 const AI_SHORT_TIMEOUT_MS = 30000; // 接続テスト・会話劇など短い生成
 // 画面に表示する版。ブラウザが古い版を表示していないか確認するために使う
-const APP_BUILD = '2026-12-09 #20';
+const APP_BUILD = '2026-12-09 #21';
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
@@ -2430,296 +2438,7 @@ function analyzeFreeTextTraits(lifeGoal = '', growthStrategy = '', innateTraits 
   return { weights, mults, preferredGuild };
 }
 
-function createRoleSkills(role, level = 1) {
-  const uid = () => `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-  if (role === 'tank') {
-    return {
-      active: [
-        {
-          id: `sk_${uid()}`,
-          name: '鉄壁の盾撃',
-          category: 'physical',
-          resourceType: 'sp',
-          cost: 10,
-          powerMultiplier: 1.35,
-          hitBonus: 14,
-          masteryLevel: 1,
-          description: '大盾で強打し、敵の注意を引きつけつつ堅実な物理ダメージを与える。',
-        },
-        {
-          id: `sk_${uid()}`,
-          name: '不屈の鼓舞',
-          category: 'support',
-          resourceType: 'sp',
-          cost: 12,
-          powerMultiplier: 1.0,
-          hitBonus: 20,
-          healAmount: 14 + level * 3,
-          masteryLevel: 1,
-          description: '呼吸を整えて自身の生命力(HP)を回復し、前線を維持する。',
-        },
-      ],
-      passive: [
-        {
-          id: `ps_${uid()}`,
-          name: '重装の心得',
-          passiveType: 'stat_boost_phys',
-          passiveValue: 2 + Math.floor(level / 3),
-          masteryLevel: 1,
-          description: '装備中、筋力と耐久が上昇する。',
-        },
-      ],
-    };
-  }
-  if (role === 'caster') {
-    return {
-      active: [
-        {
-          id: `sk_${uid()}`,
-          name: '蒼穹の魔導槍',
-          category: 'magic',
-          resourceType: 'mp',
-          cost: 12,
-          powerMultiplier: 1.65,
-          hitBonus: 16,
-          masteryLevel: 1,
-          description: '凝縮した魔力の槍を放ち、遠距離から高い魔法ダメージを与える。',
-        },
-        {
-          id: `sk_${uid()}`,
-          name: '星屑の連鎖弾',
-          category: 'magic',
-          resourceType: 'mp',
-          cost: 9,
-          powerMultiplier: 1.4,
-          hitBonus: 20,
-          masteryLevel: 1,
-          description: '消費を抑えた魔力弾で敵の隙を正確に射抜く。',
-        },
-      ],
-      passive: [
-        {
-          id: `ps_${uid()}`,
-          name: '魔力循環の理',
-          passiveType: 'stat_boost_magic',
-          passiveValue: 2 + Math.floor(level / 3),
-          masteryLevel: 1,
-          description: '装備中、知力と精神が上昇する。',
-        },
-      ],
-    };
-  }
-  if (role === 'healer') {
-    return {
-      active: [
-        {
-          id: `sk_${uid()}`,
-          name: '聖光の癒やし',
-          category: 'support',
-          resourceType: 'mp',
-          cost: 12,
-          powerMultiplier: 1.0,
-          hitBonus: 25,
-          healAmount: 20 + level * 4,
-          masteryLevel: 1,
-          description: '負傷した味方（または自身）の生命力(HP)を温かな聖光で回復する。',
-        },
-        {
-          id: `sk_${uid()}`,
-          name: '断罪の閃光',
-          category: 'magic',
-          resourceType: 'mp',
-          cost: 10,
-          powerMultiplier: 1.45,
-          hitBonus: 15,
-          masteryLevel: 1,
-          description: '邪悪を払う聖なる光で敵を打ち据える。',
-        },
-      ],
-      passive: [
-        {
-          id: `ps_${uid()}`,
-          name: '慈愛の祈り',
-          passiveType: 'stat_boost_magic',
-          passiveValue: 2 + Math.floor(level / 3),
-          masteryLevel: 1,
-          description: '装備中、知力と精神が上昇する。',
-        },
-      ],
-    };
-  }
-  if (role === 'scout') {
-    return {
-      active: [
-        {
-          id: `sk_${uid()}`,
-          name: '影縫いの急所射ち',
-          category: 'physical',
-          resourceType: 'sp',
-          cost: 10,
-          powerMultiplier: 1.55,
-          hitBonus: 18,
-          masteryLevel: 1,
-          description: '死角から急所を狙い撃ち、高い会心期待値で貫く。',
-        },
-        {
-          id: `sk_${uid()}`,
-          name: '陽動ステップ',
-          category: 'physical',
-          resourceType: 'sp',
-          cost: 8,
-          powerMultiplier: 1.3,
-          hitBonus: 22,
-          masteryLevel: 1,
-          description: '軽快な足捌きで斬り抜け、敵の攻撃を翻弄する。',
-        },
-      ],
-      passive: [
-        {
-          id: `ps_${uid()}`,
-          name: '野戦の直感',
-          passiveType: 'stat_boost_agile',
-          passiveValue: 2 + Math.floor(level / 3),
-          masteryLevel: 1,
-          description: '装備中、敏捷と幸運が上昇する。',
-        },
-      ],
-    };
-  }
-  return {
-    active: [
-      {
-        id: `sk_${uid()}`,
-        name: '烈風二連斬',
-        category: 'physical',
-        resourceType: 'sp',
-        cost: 11,
-        powerMultiplier: 1.55,
-        hitBonus: 14,
-        masteryLevel: 1,
-        description: '鋭い踏み込みから二度の斬撃を叩き込む主力剣技。',
-      },
-      {
-        id: `sk_${uid()}`,
-        name: '牙突一閃',
-        category: 'physical',
-        resourceType: 'sp',
-        cost: 9,
-        powerMultiplier: 1.4,
-        hitBonus: 18,
-        masteryLevel: 1,
-        description: '隙の少ない突きで確実にダメージを重ねる。',
-      },
-    ],
-    passive: [
-      {
-        id: `ps_${uid()}`,
-        name: '剣士の闘志',
-        passiveType: 'stat_boost_phys',
-        passiveValue: 2 + Math.floor(level / 3),
-        masteryLevel: 1,
-        description: '装備中、筋力と耐久が上昇する。',
-      },
-    ],
-  };
-}
 
-// 主人公レベルアップ時のスキル閃き生成
-function generateInspiredSkillForPlayer(saveData) {
-  const lv = saveData.status.level;
-  const w = saveData.profile.traitBiases?.weights || { str: 1, vit: 1, agi: 1, int: 1, mnd: 1, luk: 1 };
-  const uid = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
-
-  // 閃くアクティブ技は主人公の系統（物理系／魔法系）に合わせる
-  const style = saveData.profile.combatStyle || getWeaponType(saveData.equipments?.weapon);
-  if (Math.random() < 0.65) {
-    if (style === 'magic') {
-      const names = ['星辰の奔流', '蒼炎の魔導陣', '聖銀の浄化光', '雷鳴の魔槍'];
-      const chosenName = pickRandom(names);
-      return {
-        kind: 'active',
-        skill: {
-          id: `sk_insp_${uid}`,
-          name: chosenName,
-          category: 'magic',
-          resourceType: 'mp',
-          cost: 12 + Math.floor(lv / 2),
-          powerMultiplier: Number((1.65 + lv * 0.04).toFixed(2)),
-          hitBonus: 18,
-          masteryLevel: 1,
-          description: `MPを${12 + Math.floor(lv / 2)}消費し、研ぎ澄ました魔力で高威力の術式を放つ。`,
-        },
-      };
-    }
-    if (w.agi >= w.str) {
-      const names = ['疾風迅雷の連撃', '影縫いの見切り斬', '旋風燕返し', '紫電一閃'];
-      const chosenName = pickRandom(names);
-      return {
-        kind: 'active',
-        skill: {
-          id: `sk_insp_${uid}`,
-          name: chosenName,
-          category: 'physical',
-          resourceType: 'sp',
-          cost: 11 + Math.floor(lv / 2),
-          powerMultiplier: Number((1.6 + lv * 0.04).toFixed(2)),
-          hitBonus: 20,
-          masteryLevel: 1,
-          description: `SPを${11 + Math.floor(lv / 2)}消費し、神速の踏み込みから急所を貫く。`,
-        },
-      };
-    }
-    const names = ['覇王の烈斬', '砕岩の重撃', '不屈の戦吼斬', '蒼鋼・双連撃'];
-    const chosenName = pickRandom(names);
-    return {
-      kind: 'active',
-      skill: {
-        id: `sk_insp_${uid}`,
-        name: chosenName,
-        category: 'physical',
-        resourceType: 'sp',
-        cost: 12 + Math.floor(lv / 2),
-        powerMultiplier: Number((1.65 + lv * 0.04).toFixed(2)),
-        hitBonus: 15,
-        masteryLevel: 1,
-        description: `SPを${12 + Math.floor(lv / 2)}消費し、全身の筋力を乗せた渾身の一撃を叩き込む。`,
-      },
-    };
-  }
-
-  const passivePool = [
-    {
-      name: '戦場の呼吸法',
-      passiveType: 'stat_boost_phys',
-      passiveValue: 3 + Math.floor(lv / 2),
-      description: `装備中、筋力と耐久がそれぞれ +${3 + Math.floor(lv / 2)} 上昇する。`,
-    },
-    {
-      name: '星詠みの魔導回路',
-      passiveType: 'stat_boost_magic',
-      passiveValue: 3 + Math.floor(lv / 2),
-      description: `装備中、知力と精神がそれぞれ +${3 + Math.floor(lv / 2)} 上昇する。`,
-    },
-    {
-      name: '野伏の危機察知',
-      passiveType: 'stat_boost_agile',
-      passiveValue: 3 + Math.floor(lv / 2),
-      description: `装備中、敏捷と幸運がそれぞれ +${3 + Math.floor(lv / 2)} 上昇する。`,
-    },
-  ];
-  const picked = pickRandom(passivePool);
-  return {
-    kind: 'passive',
-    skill: {
-      id: `ps_insp_${uid}`,
-      name: picked.name,
-      passiveType: picked.passiveType,
-      passiveValue: picked.passiveValue,
-      masteryLevel: 1,
-      description: picked.description,
-    },
-  };
-}
 
 // 酒場の冒険者候補1名を自動生成
 function generateSingleTavernCandidate(playerLevel, playerTraitsText = '') {
@@ -2740,7 +2459,7 @@ function generateSingleTavernCandidate(playerLevel, playerTraitsText = '') {
   const name = namePool[Math.floor(Math.random() * namePool.length)];
   const firstPerson = fpPool[Math.floor(Math.random() * fpPool.length)];
 
-  const roles = ['tank', 'striker', 'scout', 'caster', 'healer'];
+  const roles = ['tank', 'striker', 'scout', 'caster', 'healer', 'enchanter'];
   const combatRole = roles[Math.floor(Math.random() * roles.length)];
   const roleMeta = ROLE_META[combatRole];
 
@@ -2790,6 +2509,13 @@ function generateSingleTavernCandidate(playerLevel, playerTraitsText = '') {
       '聖遺物の行方を追い、世界に蔓延る瘴気の源を浄化すること',
       'あらゆる毒草と薬草を自ら味見して効能を確かめる究極の薬草事典を編纂すること',
     ],
+    enchanter: [
+      '各地の古い歌と詠唱を集め、失われた古王国の付与術を蘇らせること',
+      '吟遊詩人として、仲間と成し遂げた冒険を百年歌い継がれる英雄譚にすること',
+      '自分の歌で戦う人々の背中を押し、誰も諦めない戦場をつくること',
+      '王都の楽団で首席詠唱士の座を勝ち取り、田舎の家族を招いて晴れ舞台を見せること',
+      '呪いに苦しむ故郷の村を救うため、呪詛と祝福の仕組みを解き明かすこと',
+    ],
   };
 
   const strategiesByRole = {
@@ -2827,6 +2553,12 @@ function generateSingleTavernCandidate(playerLevel, playerTraitsText = '') {
       '「怪我をする前に治す」をモットーに、早め早めの癒やしと聖光で援護する',
       '仲間が無事な時は意外と容赦なく断罪の聖光で敵を焼き払う',
       '精神と頑健を鍛え、どんな過酷な遠征でも最後まで倒れない不屈の支え手となる',
+    ],
+    enchanter: [
+      '後列から歌と詠唱で仲間の力と速さを引き出し、戦いの流れを味方に引き寄せる',
+      '敵の足を呪いで鈍らせ、仲間が先手を取り続けられる状況をつくる',
+      '戦況を読み、強化と弱体を切らさないよう緻密に詠唱の順番を組み立てる',
+      '派手な一撃より、仲間全員が少しずつ強くなる地道な支えを信条とする',
     ],
   };
 
@@ -2897,7 +2629,6 @@ function generateSingleTavernCandidate(playerLevel, playerTraitsText = '') {
     initialAffection += 25;
   }
 
-  const skillSet = createRoleSkills(combatRole, lv);
 
   return {
     id: `npc_adv_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -2935,10 +2666,7 @@ function generateSingleTavernCandidate(playerLevel, playerTraitsText = '') {
       accessory: null,
     },
     stance: 'balanced',
-    activeSkills: skillSet.active,
-    passiveSkills: skillSet.passive,
-    equippedActiveIds: skillSet.active.slice(0, 2).map((s) => s.id),
-    equippedPassiveIds: skillSet.passive.slice(0, 2).map((p) => p.id),
+    skills: createSkillState(combatRole, lv, { autoSpend: true }),
     memoryLog: [],
   };
 }
@@ -3050,7 +2778,7 @@ function buildPersonalMissionForNpc(npc, saveData) {
     step3Stat = 'mnd';
   } else {
     const role = npc.combatRole || 'striker';
-    if (role === 'caster' || role === 'healer') {
+    if (role === 'caster' || role === 'healer' || role === 'enchanter') {
       guildId = 'exploration';
       bossName = '禁呪の残滓を宿す古の怨霊騎士';
       archetype = 'caster';
@@ -3307,10 +3035,10 @@ const DICE_TIER_META = {
 };
 
 const DICE_EFFECT_META = {
-  firstStrike: { label: '先手必勝', desc: '次の戦闘の1ターン目、敵は動けない', scope: 'nextBattle', kind: 'buff' },
+  firstStrike: { label: '先手必勝', desc: '次の戦闘で、敵の最初の番が遅れる', scope: 'nextBattle', kind: 'buff' },
   terrain: { label: '地の利', desc: '次の戦闘で味方の回避+10%', scope: 'nextBattle', kind: 'buff' },
   inspiration: { label: '閃き', desc: '次の戦闘で判定役のスキル1回が消費0', scope: 'nextBattle', kind: 'buff' },
-  shaken: { label: '動揺', desc: 'この戦闘で味方の攻撃-10%・1ターン目は敵に先制される', scope: 'nextBattle', kind: 'debuff' },
+  shaken: { label: '動揺', desc: 'この戦闘で味方の攻撃-10%・敵に先手を取られる', scope: 'nextBattle', kind: 'debuff' },
   fatigue: { label: '疲弊', desc: 'この依頼の間、スキルの消費+2', scope: 'mission', kind: 'debuff' },
 };
 const TRAP_HP_RATIO = 0.1; // 大失敗の罠で失うHP（最大HPに対する割合）
@@ -3844,7 +3572,7 @@ function buildMissionBlueprints(saveData) {
 // 6. セーブデータ検証・装備補正・パーティオート戦闘エンジン
 // ============================================================================
 function sanitizeSaveData(raw) {
-  if (!raw || typeof raw !== 'object' || raw.version !== 4) return null;
+  if (!raw || typeof raw !== 'object' || raw.version !== 5) return null;
   if (!raw.profile || typeof raw.profile.name !== 'string') return null;
   const cloned = safeClone(raw);
   if (!cloned.tactics) {
@@ -3872,7 +3600,9 @@ function sanitizeSaveData(raw) {
   // 武器の区分（物理/魔法）を補い、古い魔法武器の能力値を直す
   if (cloned.equipments?.weapon) cloned.equipments.weapon = normalizeWeapon(cloned.equipments.weapon);
   cloned.inventoryEquipments = (cloned.inventoryEquipments || []).map(normalizeWeapon);
-  if (!cloned.profile.combatStyle) cloned.profile.combatStyle = getWeaponType(cloned.equipments?.weapon);
+  if (!ROLE_META[cloned.profile.role]) cloned.profile.role = 'striker';
+  cloned.profile.combatStyle = ROLE_SKILL_META[cloned.profile.role]?.style || 'physical';
+  cloned.skills = normalizeSkillState(cloned.skills, cloned.profile.role, cloned.status?.level || 1);
   // 仲間・酒場の候補：武器がなければ役割に合った初期武器を持たせる
   const withRoleWeapon = (m) => ({
     armor: null,
@@ -3903,12 +3633,7 @@ function sanitizeSaveData(raw) {
         ...m.freeText,
         specialtyAndConnections: m.freeText?.specialtyAndConnections || pickRandomSpecialtyConnection(),
       },
-      equippedActiveIds: Array.isArray(m.equippedActiveIds)
-        ? m.equippedActiveIds.slice(0, 2)
-        : (m.activeSkills || []).slice(0, 2).map((s) => s.id),
-      equippedPassiveIds: Array.isArray(m.equippedPassiveIds)
-        ? m.equippedPassiveIds.slice(0, 2)
-        : (m.passiveSkills || []).slice(0, 2).map((p) => p.id),
+      skills: normalizeSkillState(m.skills, m.combatRole, m.level || 1),
     }));
   }
   if (Array.isArray(cloned.tavernCandidates)) {
@@ -3917,6 +3642,7 @@ function sanitizeSaveData(raw) {
       goalContributed: Boolean(c.goalContributed),
       portrait: ensurePortrait(c.portrait, c.gender, c.firstPerson),
       equipments: withRoleWeapon(c),
+      skills: normalizeSkillState(c.skills, c.combatRole, c.level || 1),
       freeText: {
         ...c.freeText,
         specialtyAndConnections: c.freeText?.specialtyAndConnections || pickRandomSpecialtyConnection(),
@@ -4007,10 +3733,6 @@ const ATTACK_TYPE_META = {
   },
 };
 
-const NORMAL_ATTACK_COST = 1; // 通常攻撃の消費（SPまたはMP）
-const EXHAUSTED_POWER_MULT = 0.5; // 資源切れ時の通常攻撃の威力
-const SKILL_STAT_FACTOR = 1.65; // スキル：筋力（知力）×係数×スキル倍率
-const NORMAL_STAT_FACTOR = 1.7; // 通常攻撃：筋力（知力）×係数
 
 // 名前に杖・魔導書などを含む武器は魔法、それ以外は物理
 const MAGIC_WEAPON_PATTERN = /杖|魔導書|聖典|オーブ|宝珠|ワンド/;
@@ -4021,16 +3743,7 @@ function getWeaponType(eq) {
   return MAGIC_WEAPON_PATTERN.test(eq.name || '') ? 'magic' : 'physical';
 }
 
-// スキルの区分：支援（回復など）は武器を問わず使える
-function getSkillType(skill) {
-  if (skill?.category === 'support') return 'support';
-  return skill?.category === 'magic' ? 'magic' : 'physical';
-}
 
-function isSkillUsableWithWeapon(skill, weaponType) {
-  const t = getSkillType(skill);
-  return t === 'support' || t === weaponType;
-}
 
 // 武器に区分を付け、魔法武器なのに筋力・敏捷が付いている古いデータは知力・精神に振り替える
 function normalizeWeapon(eq) {
@@ -4067,57 +3780,6 @@ const CANDIDATE_STAT_GROWTH = 1.5;
 
 const STARTER_WEAPON_NAMES = { physical: 'ギルド支給の鉄剣', magic: 'ギルド支給の樫の杖' };
 
-// 主人公の初期アクティブスキル（系統ごと）
-const STARTER_ACTIVE_SKILLS = {
-  physical: [
-    {
-      id: 'sk_init_slash',
-      name: '疾風斬り',
-      category: 'physical',
-      resourceType: 'sp',
-      cost: 10,
-      powerMultiplier: 1.45,
-      hitBonus: 12,
-      masteryLevel: 1,
-      description: 'SPを10消費して素早く踏み込み、威力1.45倍の斬撃を放つ基本剣技。',
-    },
-    {
-      id: 'sk_init_thrust',
-      name: '踏み込み突き',
-      category: 'physical',
-      resourceType: 'sp',
-      cost: 8,
-      powerMultiplier: 1.3,
-      hitBonus: 16,
-      masteryLevel: 1,
-      description: 'SPを8消費して懐へ飛び込み、威力1.30倍の突きを放つ。消費が軽い。',
-    },
-  ],
-  magic: [
-    {
-      id: 'sk_init_bolt',
-      name: '魔導の光矢',
-      category: 'magic',
-      resourceType: 'mp',
-      cost: 10,
-      powerMultiplier: 1.5,
-      hitBonus: 15,
-      masteryLevel: 1,
-      description: 'MPを10消費して魔力の矢を放ち、威力1.50倍の魔法ダメージを与える。',
-    },
-    {
-      id: 'sk_init_frost',
-      name: '氷礫の連弾',
-      category: 'magic',
-      resourceType: 'mp',
-      cost: 8,
-      powerMultiplier: 1.35,
-      hitBonus: 18,
-      masteryLevel: 1,
-      description: 'MPを8消費して氷の礫を撃ち出し、威力1.35倍の魔法ダメージを与える。消費が軽い。',
-    },
-  ],
-};
 
 // 役割ごとの初期武器（酒場の仲間用）
 const ROLE_STARTER_WEAPON = {
@@ -4126,6 +3788,7 @@ const ROLE_STARTER_WEAPON = {
   scout: { weaponType: 'physical', name: '狩人の短弓' },
   caster: { weaponType: 'magic', name: '見習いの魔導杖' },
   healer: { weaponType: 'magic', name: '祈りの錫杖' },
+  enchanter: { weaponType: 'magic', name: '詠唱の短杖' },
 };
 
 function buildStarterWeapon(weaponType, level = 1, name = null) {
@@ -4188,25 +3851,25 @@ const ENEMY_ARCHETYPE_META = {
 // 敵の攻撃力＝筋力（知力）×係数、敵の守り＝耐久（精神）×係数
 const ENEMY_POWER_FACTOR = 1.8;
 
-// 戦闘AIの資源温存：後に控える依頼1件につき、最大値のこの割合のSP/MPを残す。ボス戦では少し緩める
-const RESERVE_PER_MISSION = { balanced: 0.3, conserve: 0.4 };
-const RESERVE_BOSS_MULT = 0.85;
 
 // 人数で緩くならないよう、敵は推奨4人パーティ基準で作る
-// 1ターンの行動回数 [通常戦, ボス戦]、全体攻撃を使う確率、全体攻撃の威力
+// 敵の速さの倍率 [通常戦, ボス戦]（従来の1ターンの行動回数）、全体攻撃を使う確率
 const ENEMY_ACTIONS = { easy: [1, 1], normal: [1, 2], hard: [2, 2], rankup: [2, 2] };
 const ENEMY_AOE_RATE = { easy: 0.1, normal: 0.15, hard: 0.2, rankup: 0.25 };
 const ENEMY_AOE_BOSS_BONUS = 0.1;
-const AOE_DAMAGE_MULT = 0.7;
+// 敵の素早さが行動順に効く度合い（0＝パーティと同じ速さ×行動回数、1＝敵の敏捷そのまま）
+const ENEMY_SPEED_AGI_WEIGHT = 0.3;
+// 2人以下のパーティには敵の速さ倍率をこれだけ下げる
+const SMALL_PARTY_ACTION_RELIEF = 0.5;
 // 敵HP（1人相手の値）と、仲間1人あたりの上乗せ割合（1.0＝人数に比例。戦闘の長さが人数で変わらないようにし、
 // パーティの強みは生存力（HPの合計・回復・かばう）で出す）
-const ENEMY_HP_BASE = 60;
+const ENEMY_HP_BASE = 40;
 const ENEMY_HP_GROWTH = 27;
 const ENEMY_HP_PARTY_SCALE = 1.0;
 const ENEMY_DEF_FACTOR = 0.35;
 // 敵の能力値＝基礎＋Lv×伸び。推奨レベルの冒険者（装備込み）の伸びに合わせる
-const ENEMY_STAT_BASE = 9;
-const ENEMY_STAT_GROWTH = 2.5;
+const ENEMY_STAT_BASE = 7.5;
+const ENEMY_STAT_GROWTH = 2.75;
 
 // 依頼書に出す標的のタイプと弱点のヒント
 function EnemyHint({ mission }) {
@@ -4246,22 +3909,8 @@ function getEffectiveAttributes(saveData) {
     });
   });
 
-  const equippedPassives = (saveData?.skills?.passive || []).filter((p) =>
-    (saveData?.skills?.equippedPassiveIds || []).includes(p.id)
-  );
-  equippedPassives.forEach((p) => {
-    const val = (p.passiveValue || 2) + Math.floor(((p.masteryLevel || 1) - 1) * 0.5);
-    if (p.passiveType === 'stat_boost_phys') {
-      base.str += val;
-      base.vit += val;
-    } else if (p.passiveType === 'stat_boost_magic') {
-      base.int += val;
-      base.mnd += val;
-    } else if (p.passiveType === 'stat_boost_agile') {
-      base.agi += val;
-      base.luk += val;
-    }
-  });
+  const pStats = passiveBonuses(saveData?.skills).stats;
+  Object.keys(pStats).forEach((k) => (base[k] += pStats[k]));
 
   const dailyBuff = saveData?.worldState?.activeDailyBuff;
   if (dailyBuff === 'royal_grace') {
@@ -4282,31 +3931,11 @@ function getMemberEffectiveAttributes(member) {
       base[k] += Math.round((eq.stats?.[k] || 0) * mult);
     });
   });
-  const equippedPassives = (member.passiveSkills || []).filter((p) =>
-    (member.equippedPassiveIds || []).includes(p.id)
-  );
-  equippedPassives.forEach((p) => {
-    const val = p.passiveValue || 2;
-    if (p.passiveType === 'stat_boost_phys') {
-      base.str += val;
-      base.vit += val;
-    } else if (p.passiveType === 'stat_boost_magic') {
-      base.int += val;
-      base.mnd += val;
-    } else if (p.passiveType === 'stat_boost_agile') {
-      base.agi += val;
-      base.luk += val;
-    }
-  });
+  const pStats = passiveBonuses(member.skills).stats;
+  Object.keys(pStats).forEach((k) => (base[k] += pStats[k]));
   return base;
 }
 
-// ============================================================================
-// 戦闘チャット用の多彩なセリフ生成ヘルパー（マンネリ防止バンク）
-// ============================================================================
-function toFullWidthDigits(num) {
-  return String(num).replace(/[0-9]/g, (s) => String.fromCharCode(s.charCodeAt(0) + 0xfee0));
-}
 
 function pickUniqueLine(pool, lastUsedMap, key) {
   if (!Array.isArray(pool) || pool.length === 0) return '';
@@ -4527,586 +4156,6 @@ function buildEnemyDialogue(enemy, useMagic, lastUsedMap) {
 }
 
 // パーティオート戦闘シミュレーション（非戦闘同行者は戦闘に参加しない・チャットイベント同時生成）
-function simulatePartyCombat(saveData, enemySpec, isBoss = false) {
-  const pAttr = getEffectiveAttributes(saveData);
-  const tactics = saveData.tactics || {
-    priority: 'balanced',
-    conserveRatio: 0.15,
-    healThreshold: 0.55,
-    retreatHpThreshold: 0.18,
-  };
-  // 調子（絶好調〜衰弱）は主人公の攻撃力に効く：絶好調+10%／疲労-10%／衰弱-20%
-  const condPowerMult = 1 + ((CONDITION_META[saveData.status.condition]?.regenMult || 1.0) - 1) * 0.4;
-  const moodCrit = MOOD_META[saveData.status.mood]?.critBonus || 0;
-  // その日の残り依頼数（今の依頼を含む）：3件中1件目は1.0、2件目は0.5、最後は0 の割合で温存
-  const maxDaily = saveData.worldState?.maxMissionsPerDay || 3;
-  const missionsLeft = Math.max(1, maxDaily - (saveData.worldState?.missionsToday || 0));
-  const laterMissions = missionsLeft - 1; // この依頼の後に控える依頼の数
-  const dailyBuff = saveData.worldState?.activeDailyBuff;
-
-  const pActiveSkills = (saveData.skills?.active || []).filter((s) =>
-    (saveData.skills?.equippedActiveIds || []).includes(s.id)
-  );
-
-  const allies = [
-    {
-      id: 'player',
-      name: saveData.profile.name,
-      gender: saveData.profile.gender || 'male',
-      firstPerson: saveData.profile.firstPerson || (saveData.profile.gender === 'male' ? '俺' : '私'),
-      combatRole: 'player',
-      isPlayer: true,
-      formation: saveData.profile.formation || 'middle',
-      stance: saveData.profile.stance || 'balanced',
-      trust: 1000,
-      weaponType: getWeaponType(saveData.equipments?.weapon),
-      attr: pAttr,
-      hp: saveData.status.resources.hp.current,
-      maxHp: saveData.status.resources.hp.max,
-      sp: saveData.status.resources.sp.current,
-      maxSp: saveData.status.resources.sp.max,
-      mp: saveData.status.resources.mp.current,
-      maxMp: saveData.status.resources.mp.max,
-      skills: pActiveSkills,
-      undyingUsed: false,
-    },
-    ...(saveData.party || []).map((m) => ({
-      id: m.id,
-      name: m.name,
-      gender: m.gender || 'female',
-      firstPerson: m.firstPerson || '私',
-      combatRole: m.combatRole || 'striker',
-      isPlayer: false,
-      formation: m.formation || 'front',
-      stance: m.stance || 'balanced',
-      trust: m.trust || 20,
-      weaponType: getWeaponType(m.equipments?.weapon),
-      attr: getMemberEffectiveAttributes(m),
-      hp: m.resources.hp.current,
-      maxHp: m.resources.hp.max,
-      sp: m.resources.sp.current,
-      maxSp: m.resources.sp.max,
-      mp: m.resources.mp.current,
-      maxMp: m.resources.mp.max,
-      skills: (m.activeSkills || []).filter((s) => (m.equippedActiveIds || []).includes(s.id)),
-      undyingUsed: false,
-    })),
-  ];
-
-  const eLv = enemySpec.level || 1;
-  const bossMult = isBoss ? 1.45 : 1.0;
-  const tightMult = enemySpec.isTightDifficulty ? 1.24 : 1.0;
-  // 敵のHPは実際の人数ではなく推奨人数（4人）で決まる：少人数ほど厳しくなる
-  // 敵HP：1人分のHP×（1＋人数補正×(人数−1)）。人数が増えても比例しては増えない（多いほど有利だが楽勝にはならない）
-  const eMaxHp = Math.round(
-    (ENEMY_HP_BASE + eLv * ENEMY_HP_GROWTH) * (1 + ENEMY_HP_PARTY_SCALE * (allies.length - 1)) * bossMult * tightMult
-  );
-  const difficulty = DIFFICULTY_META[enemySpec.difficulty] ? enemySpec.difficulty : 'normal';
-  // ダイスの結果による効果（先手必勝・地の利・動揺・疲弊・閃き）
-  const fxList = enemySpec.effects || [];
-  const fxIds = new Set(fxList.map((e) => e.id));
-  const fx = {
-    enemySkipFirstTurn: fxIds.has('firstStrike'),
-    allySkipFirstTurn: fxIds.has('shaken'),
-    allyAttackMult: fxIds.has('shaken') ? 0.9 : 1,
-    evadeBonus: fxIds.has('terrain') ? 0.1 : 0,
-    skillCostPlus: fxIds.has('fatigue') ? 2 : 0,
-    freeSkillUnitId: fxList.find((e) => e.id === 'inspiration')?.unitId || null,
-  };
-  // 敵も6つの能力値を持つ：物理攻撃は筋力、魔法攻撃は知力。耐久で物理を、精神で魔法を軽減する
-  const archMeta = ENEMY_ARCHETYPE_META[enemySpec.archetype] || ENEMY_ARCHETYPE_META.balanced;
-  const eAttr = buildEnemyAttributes(eLv, enemySpec.archetype);
-  const ePowerMult =
-    (isBoss ? 1.22 : 1.0) *
-    (enemySpec.isTightDifficulty ? 1.15 : 1.0) *
-    (DIFFICULTY_POWER_MULT[enemySpec.difficulty] || 1.0);
-  const eDefMult = enemySpec.isTightDifficulty ? 1.12 : 1.0;
-  const enemy = {
-    name: enemySpec.name,
-    level: eLv,
-    archetype: enemySpec.archetype || 'balanced',
-    isBoss,
-    hp: eMaxHp,
-    maxHp: eMaxHp,
-    attr: eAttr,
-    magicRate: archMeta.magicRate,
-    atk: Math.round(eAttr.str * ENEMY_POWER_FACTOR * ePowerMult),
-    mag: Math.round(eAttr.int * ENEMY_POWER_FACTOR * ePowerMult),
-    agi: eAttr.agi,
-    physDef: Math.round(eAttr.vit * ENEMY_DEF_FACTOR * eDefMult),
-    magDef: Math.round(eAttr.mnd * ENEMY_DEF_FACTOR * eDefMult),
-    // 2人以下の相手には行動回数を1減らす（最低1回）
-    actions: Math.max(1, ENEMY_ACTIONS[difficulty][isBoss ? 1 : 0] - (allies.length <= 2 ? 1 : 0)),
-    aoeRate: ENEMY_AOE_RATE[difficulty] + (isBoss ? ENEMY_AOE_BOSS_BONUS : 0),
-  };
-  // スキルの実際の消費（疲弊で+2、閃きなら判定役の1回目は0）
-  const skillCostFor = (unit, sk) =>
-    fx.freeSkillUnitId && fx.freeSkillUnitId === unit.id && !unit.freeSkillUsed ? 0 : sk.cost + fx.skillCostPlus;
-  const paySkill = (unit, sk) => {
-    const cost = skillCostFor(unit, sk);
-    if (cost === 0 && fx.freeSkillUnitId === unit.id) unit.freeSkillUsed = true;
-    if (sk.resourceType === 'mp') unit.mp -= cost;
-    else unit.sp -= cost;
-  };
-
-  const logs = [];
-  const chatEvents = [];
-  const keyMoments = [];
-  const lastUsedDialogueMap = {};
-  let turn = 0;
-  // 決着（勝利・撤退・全滅）がつくまで null。ループ終了時に null なら時間切れ。
-  let outcome = null;
-  const tracker = { ...saveData.actionTracker };
-
-  const captureSnap = () => ({
-    enemyHp: enemy.hp,
-    enemyMaxHp: enemy.maxHp,
-    allies: allies.map((a) => ({ id: a.id, name: a.name, hp: a.hp, maxHp: a.maxHp })),
-  });
-
-  const pushChat = (evt) => {
-    chatEvents.push({
-      id: `ce_${chatEvents.length}_${Math.random().toString(36).slice(2, 6)}`,
-      ...evt,
-      snap: captureSnap(),
-    });
-  };
-
-  const tactMeta = TACTICS_PRIORITY_META[tactics.priority] || TACTICS_PRIORITY_META.balanced;
-  const formNames = allies.map((a) => `${a.name}[${FORMATION_META[a.formation].label}]`).join('・');
-  const escortNote = saveData.escortCompanion
-    ? `（※同行者「${saveData.escortCompanion.name}」は後方から戦況を見守っている）`
-    : '';
-  logs.push(`【開戦】作戦「${tactMeta.label}」／${formNames} が「${enemy.name}」(Lv.${enemy.level}) と対峙した！${escortNote}`);
-
-  pushChat({
-    type: 'narration',
-    text: `${enemy.name}と対峙した！`,
-  });
-
-  while (turn < 18) {
-    turn += 1;
-    const aliveAllies = allies.filter((a) => a.hp > 0);
-    if (aliveAllies.length === 0) {
-      outcome = 'defeat';
-      break;
-    }
-
-    pushChat({
-      type: 'turn',
-      text: `ターン${toFullWidthDigits(turn)}`,
-    });
-
-    const playerUnit = allies[0];
-    if (playerUnit.hp > 0 && playerUnit.hp / playerUnit.maxHp <= (tactics.retreatHpThreshold || 0.18) && turn >= 2) {
-      const retreatChance = 0.55 + (playerUnit.attr.agi - enemy.agi) * 0.015;
-      if (Math.random() < clamp(retreatChance, 0.3, 0.9)) {
-        outcome = 'retreat';
-        logs.push(`【撤退】${playerUnit.name}の生命力が危険域に達したため、パーティは戦略撤退を決断した！`);
-        pushChat({
-          type: 'narration',
-          text: `${playerUnit.name}たちは危険を察知し、戦略撤退を決断した！`,
-        });
-        pushChat({
-          type: 'ally_speech',
-          speaker: playerUnit.name,
-          text: `これ以上は危険だ……一度引くぞ、みんな！`,
-        });
-        break;
-      }
-    }
-
-    // 味方ターン（動揺していると1ターン目は敵に先制され、動けない）
-    const alliesStunned = turn === 1 && fx.allySkipFirstTurn;
-    if (alliesStunned) {
-      pushChat({ type: 'narration', text: '動揺したパーティは敵に先手を取られた！' });
-    }
-    for (const unit of alliesStunned ? [] : aliveAllies) {
-      if (enemy.hp <= 0) break;
-
-      const fMeta = FORMATION_META[unit.formation] || FORMATION_META.middle;
-      const injuredAlly = aliveAllies
-        .filter((a) => a.hp / a.maxHp <= (tactics.healThreshold || 0.55))
-        .sort((a, b) => a.hp / a.maxHp - b.hp / b.maxHp)[0];
-
-      const healSkill = unit.skills.find((s) => s.category === 'support' && s.healAmount);
-      if (
-        injuredAlly &&
-        healSkill &&
-        (healSkill.resourceType === 'mp' ? unit.mp : unit.sp) >= skillCostFor(unit, healSkill)
-      ) {
-        paySkill(unit, healSkill);
-        const healVal = healSkill.healAmount + Math.round(unit.attr.mnd * 0.8);
-        injuredAlly.hp = Math.min(injuredAlly.maxHp, injuredAlly.hp + healVal);
-        logs.push(`T${turn}：${unit.name}は《${healSkill.name}》を唱え、${injuredAlly.name}のHPを ${healVal} 回復！`);
-
-        pushChat({
-          type: 'narration',
-          text: `${unit.name}の《${healSkill.name}》！`,
-        });
-        pushChat({
-          type: 'ally_speech',
-          speaker: unit.name,
-          text: buildAllySupportDialogue(unit, injuredAlly, healSkill, lastUsedDialogueMap),
-        });
-        pushChat({
-          type: 'damage',
-          variant: 'heal',
-          text: `${injuredAlly.name}のHPが${healVal}回復！（残HP ${injuredAlly.hp}/${injuredAlly.maxHp}）`,
-        });
-        continue;
-      }
-
-      // スキル：武器の区分に合うものだけ使える（支援スキルは上の回復処理で武器を問わず使う）
-      // SP・MPは宿でしか回復しないため、その日の残り依頼数に応じて温存する
-      const atkSkills = unit.skills.filter(
-        (sk) => getSkillType(sk) !== 'support' && isSkillUsableWithWeapon(sk, unit.weaponType)
-      );
-      let chosenSkill = null;
-      const isAggressive = unit.stance === 'aggressive' || tactics.priority === 'aggressive';
-      const isConserve = unit.stance === 'conserve' || tactics.priority === 'conserve';
-      const perMission = isAggressive ? 0 : isConserve ? RESERVE_PER_MISSION.conserve : RESERVE_PER_MISSION.balanced;
-      const reserveFrac = Math.min(0.9, perMission * laterMissions) * (isBoss ? RESERVE_BOSS_MULT : 1);
-      const preferSkill = isAggressive ? 0.95 : 0.8;
-
-      if (atkSkills.length > 0 && Math.random() < preferSkill) {
-        for (const sk of atkSkills) {
-          const resKey = sk.resourceType === 'mp' ? 'mp' : 'sp';
-          const maxRes = resKey === 'mp' ? unit.maxMp : unit.maxSp;
-          const cost = skillCostFor(unit, sk);
-          if (unit[resKey] >= cost && unit[resKey] - cost >= maxRes * reserveFrac) {
-            chosenSkill = sk;
-            break;
-          }
-        }
-      }
-
-      let rawDmg = 0;
-      let actionLabel = '通常攻撃';
-      let chatActionTitle = `${unit.name}の攻撃！`;
-      let isMagic = false;
-      const powerMult = (unit.isPlayer ? condPowerMult : 1) * fx.allyAttackMult;
-
-      if (chosenSkill) {
-        paySkill(unit, chosenSkill);
-        if (unit.isPlayer) {
-          if (chosenSkill.resourceType === 'mp') tracker.magicSkillsUsed = (tracker.magicSkillsUsed || 0) + 1;
-          else tracker.physicalSkillsUsed = (tracker.physicalSkillsUsed || 0) + 1;
-        }
-        isMagic = getSkillType(chosenSkill) === 'magic';
-        // 物理は筋力、魔法は知力。相手の耐久（物理）・精神（魔法）で軽減
-        const baseStat = (isMagic ? unit.attr.int : unit.attr.str) * SKILL_STAT_FACTOR;
-        const formMult = isMagic ? fMeta.rangedMult : fMeta.meleeMult;
-        const buffMult =
-          isMagic && dailyBuff === 'magic_boost' ? 1.12 : !isMagic && dailyBuff === 'phys_boost' ? 1.12 : 1.0;
-        const def = isMagic ? enemy.magDef : enemy.physDef;
-        rawDmg = Math.max(
-          4,
-          Math.round(baseStat * (chosenSkill.powerMultiplier || 1.4) * formMult * buffMult * powerMult - def)
-        );
-        actionLabel = `《${chosenSkill.name}》`;
-        chatActionTitle = `${unit.name}の《${chosenSkill.name}》！`;
-      } else {
-        // 通常攻撃：武器の区分で物理か魔法かが決まる。SP（魔法はMP）を1使い、尽きていれば威力半減
-        isMagic = unit.weaponType === 'magic';
-        const resKey = isMagic ? 'mp' : 'sp';
-        const exhausted = unit[resKey] < NORMAL_ATTACK_COST;
-        if (!exhausted) unit[resKey] -= NORMAL_ATTACK_COST;
-        const baseStat = (isMagic ? unit.attr.int : unit.attr.str) * NORMAL_STAT_FACTOR;
-        const formMult = isMagic ? fMeta.rangedMult : fMeta.meleeMult;
-        const def = isMagic ? enemy.magDef : enemy.physDef;
-        rawDmg = Math.max(
-          2,
-          Math.round(baseStat * formMult * powerMult * (exhausted ? EXHAUSTED_POWER_MULT : 1) - def)
-        );
-        const attackName = isMagic ? '魔力弾' : '武器攻撃';
-        const resLabel = isMagic ? 'MP' : 'SP';
-        actionLabel = exhausted ? `${resLabel}切れの${attackName}` : attackName;
-        chatActionTitle = exhausted
-          ? `${unit.name}の${attackName}！（${resLabel}切れ：威力半減）`
-          : `${unit.name}の${isMagic ? '魔力弾' : '攻撃'}！`;
-        if (exhausted) tracker.exhaustedAttacks = (tracker.exhaustedAttacks || 0) + 1;
-      }
-
-      const critChance = 0.08 + unit.attr.luk * 0.004 + (unit.isPlayer ? moodCrit * 0.01 : 0) + (dailyBuff === 'ambush_edge' ? 0.12 : 0);
-      const isCrit = Math.random() < critChance;
-      if (isCrit) rawDmg = Math.round(rawDmg * 1.45);
-
-      enemy.hp = Math.max(0, enemy.hp - rawDmg);
-      if (isCrit || chosenSkill) {
-        keyMoments.push(`${unit.name}の${isCrit ? '会心の' : ''}${actionLabel}（${rawDmg}ダメージ）`);
-      }
-      logs.push(
-        `T${turn}：${unit.name}の${actionLabel}！ ${isCrit ? '【会心】' : ''}${enemy.name}に ${rawDmg} ダメージ（残HP ${enemy.hp}/${enemy.maxHp}）`
-      );
-
-      pushChat({
-        type: 'narration',
-        text: chatActionTitle,
-      });
-      pushChat({
-        type: 'ally_speech',
-        speaker: unit.name,
-        text: buildAllyAttackDialogue(unit, chosenSkill, isCrit, lastUsedDialogueMap),
-      });
-      pushChat({
-        type: 'damage',
-        variant: isCrit ? 'crit' : 'hit',
-        text: `${isCrit ? '会心の一撃！ ' : ''}${enemy.name}に${rawDmg}ダメージ（残HP ${enemy.hp}/${enemy.maxHp}）`,
-      });
-
-      if (isCrit && enemy.hp > 0 && Math.random() < 0.65) {
-        const cheerPool = aliveAllies.filter((a) => a.id !== unit.id);
-        const cheerer = cheerPool.length > 0 ? pickRandom(cheerPool) : saveData.escortCompanion;
-        if (cheerer) {
-          pushChat({
-            type: 'ally_speech',
-            speaker: cheerer.name,
-            text: buildCompanionCommentDialogue(cheerer, unit, 'ally_cheer', lastUsedDialogueMap),
-          });
-        }
-      }
-
-      if (enemy.hp > 0 && !unit.isPlayer && unit.trust >= 150 && Math.random() < 0.25 + fMeta.comboBonus) {
-        const followDmg =
-          playerUnit.weaponType === 'magic'
-            ? Math.max(3, Math.round(playerUnit.attr.int * 0.8 - enemy.magDef))
-            : Math.max(3, Math.round(playerUnit.attr.str * 0.7 + playerUnit.attr.agi * 0.4 - enemy.physDef));
-        enemy.hp = Math.max(0, enemy.hp - followDmg);
-        keyMoments.push(`${unit.name}と${playerUnit.name}の連携追撃`);
-        logs.push(`　↳ 【連携追撃】${playerUnit.name}が息を合わせて斬り込み ${followDmg} 追加ダメージ！`);
-
-        pushChat({
-          type: 'narration',
-          text: `${playerUnit.name}の連携追撃！`,
-        });
-        pushChat({
-          type: 'ally_speech',
-          speaker: playerUnit.name,
-          text: `今だ、${unit.name}！ 息を合わせて畳み掛けるぞっ！`,
-        });
-        pushChat({
-          type: 'damage',
-          variant: 'crit',
-          text: `${enemy.name}に${followDmg}の追撃ダメージ！（残HP ${enemy.hp}/${enemy.maxHp}）`,
-        });
-      }
-    }
-
-    if (enemy.hp <= 0) {
-      outcome = 'victory';
-      logs.push(`【勝利】激闘の末、「${enemy.name}」を打ち倒した！`);
-      pushChat({
-        type: 'narration',
-        text: `${enemy.name}を打ち倒した！`,
-      });
-      const finisher = allies.find((a) => a.hp > 0) || allies[0];
-      pushChat({
-        type: 'ally_speech',
-        speaker: finisher.name,
-        text: `ふぅ……やったぞ！ 俺たちの勝利だ！`,
-      });
-      break;
-    }
-
-    // 敵ターン：難易度とボスかどうかで1〜3回行動し、全体攻撃も使う（推奨4人基準）
-    const enemySkips = turn === 1 && fx.enemySkipFirstTurn;
-    if (enemySkips) {
-      pushChat({ type: 'narration', text: `先手必勝！ ${enemy.name}は不意を突かれて動けない！` });
-    }
-    for (let act = 0; act < (enemySkips ? 0 : enemy.actions); act += 1) {
-    const currentAlive = allies.filter((a) => a.hp > 0);
-    if (currentAlive.length === 0) break;
-
-    if (currentAlive.length > 1 && Math.random() < enemy.aoeRate) {
-      const useMagAoe = Math.random() < enemy.magicRate;
-      pushChat({ type: 'narration', text: `${enemy.name}の全体${useMagAoe ? '魔導' : ''}攻撃！` });
-      pushChat({
-        type: 'enemy_speech',
-        speaker: enemy.name,
-        text: buildEnemyDialogue(enemy, useMagAoe, lastUsedDialogueMap),
-      });
-      for (const u of currentAlive) {
-        const aoeEvade = clamp(0.04 + (u.attr.agi - enemy.agi) * 0.008 + fx.evadeBonus, 0.02, 0.35);
-        if (Math.random() < aoeEvade) {
-          pushChat({ type: 'damage', variant: 'evade', text: `${u.name}は回避！` });
-          continue;
-        }
-        const rawAoe = useMagAoe ? enemy.mag : enemy.atk;
-        const mitAoe = useMagAoe ? u.attr.mnd * 0.55 : u.attr.vit * 0.6;
-        const dmgAoe = Math.max(1, Math.round((rawAoe * (0.9 + Math.random() * 0.25) - mitAoe) * AOE_DAMAGE_MULT));
-        u.hp = Math.max(0, u.hp - dmgAoe);
-        if (u.isPlayer) tracker.damageTaken = (tracker.damageTaken || 0) + dmgAoe;
-        pushChat({
-          type: 'damage',
-          variant: 'enemy_hit',
-          text: `${u.name}に${dmgAoe}のダメージ！（残HP ${u.hp}/${u.maxHp}）`,
-        });
-      }
-      logs.push(`T${turn}：${enemy.name}の全体攻撃！`);
-      continue;
-    }
-
-    const totalHate = currentAlive.reduce((sum, u) => sum + (FORMATION_META[u.formation]?.hateWeight || 1.0), 0);
-    let roll = Math.random() * totalHate;
-    let targetUnit = currentAlive[0];
-    for (const u of currentAlive) {
-      roll -= FORMATION_META[u.formation]?.hateWeight || 1.0;
-      if (roll <= 0) {
-        targetUnit = u;
-        break;
-      }
-    }
-
-    const useEnemyMag = Math.random() < enemy.magicRate;
-    pushChat({
-      type: 'narration',
-      text: `${enemy.name}の${useEnemyMag ? '魔導攻撃' : '攻撃'}！`,
-    });
-    pushChat({
-      type: 'enemy_speech',
-      speaker: enemy.name,
-      text: buildEnemyDialogue(enemy, useEnemyMag, lastUsedDialogueMap),
-    });
-
-    if (targetUnit.isPlayer && targetUnit.hp / targetUnit.maxHp < 0.45) {
-      const protector = currentAlive.find((u) => !u.isPlayer && u.trust >= 50 && u.hp / u.maxHp > 0.4);
-      if (protector && Math.random() < 0.35 + (FORMATION_META[protector.formation]?.coverBonus || 0)) {
-        keyMoments.push(`${protector.name}が身を挺して${targetUnit.name}を庇った`);
-        logs.push(`　↳ 【庇う】${protector.name}が身を挺して${targetUnit.name}の前に割り込んだ！`);
-        pushChat({
-          type: 'narration',
-          text: `${protector.name}が身を挺して${targetUnit.name}を庇った！`,
-        });
-        pushChat({
-          type: 'ally_speech',
-          speaker: protector.name,
-          text: `危ない、${targetUnit.name}！ ここは${protector.firstPerson || '私'}が受け止める！`,
-        });
-        targetUnit = protector;
-      }
-    }
-
-    const evadeChance = clamp(
-      0.06 + (targetUnit.attr.agi - enemy.agi) * 0.012 + (FORMATION_META[targetUnit.formation]?.evadeBonus || 0) * 0.01 + fx.evadeBonus,
-      0.04,
-      0.55
-    );
-    if (Math.random() < evadeChance) {
-      if (targetUnit.isPlayer) tracker.evasions = (tracker.evasions || 0) + 1;
-      logs.push(`T${turn}：${enemy.name}の攻撃を${targetUnit.name}は紙一重で回避した！`);
-      pushChat({
-        type: 'damage',
-        variant: 'evade',
-        text: `${targetUnit.name}は紙一重で回避！`,
-      });
-      pushChat({
-        type: 'ally_speech',
-        speaker: targetUnit.name,
-        text: buildAllyEvadeDialogue(targetUnit, lastUsedDialogueMap),
-      });
-    } else {
-      const rawEnemyAtk = useEnemyMag ? enemy.mag : enemy.atk;
-      const mit = useEnemyMag ? targetUnit.attr.mnd * 0.55 : targetUnit.attr.vit * 0.6;
-      const dmg = Math.max(2, Math.round(rawEnemyAtk * (0.9 + Math.random() * 0.25) - mit));
-      targetUnit.hp = Math.max(0, targetUnit.hp - dmg);
-      if (targetUnit.isPlayer) tracker.damageTaken = (tracker.damageTaken || 0) + dmg;
-      logs.push(
-        `T${turn}：${enemy.name}の${useEnemyMag ? '魔導攻撃' : '強襲'}！ ${targetUnit.name}は ${dmg} ダメージを受けた（残HP ${targetUnit.hp}/${targetUnit.maxHp}）`
-      );
-
-      pushChat({
-        type: 'damage',
-        variant: 'enemy_hit',
-        text: `${targetUnit.name}に${dmg}のダメージ！（残HP ${targetUnit.hp}/${targetUnit.maxHp}）`,
-      });
-
-      const otherAllies = currentAlive.filter((a) => a.id !== targetUnit.id && a.hp > 0);
-      const commentCandidates = [
-        ...otherAllies,
-        ...(saveData.escortCompanion ? [saveData.escortCompanion] : []),
-      ];
-
-      if (commentCandidates.length > 0 && Math.random() < 0.72) {
-        const commenter = pickRandom(commentCandidates);
-        pushChat({
-          type: 'ally_speech',
-          speaker: commenter.name,
-          text: buildCompanionCommentDialogue(commenter, targetUnit, 'ally_hurt', lastUsedDialogueMap),
-        });
-      } else if (targetUnit.hp > 0 && Math.random() < 0.75) {
-        pushChat({
-          type: 'ally_speech',
-          speaker: targetUnit.name,
-          text: buildAllyHitDialogue(targetUnit, lastUsedDialogueMap),
-        });
-      }
-
-      if (targetUnit.isPlayer && targetUnit.hp === 0) {
-        const bondAlly = currentAlive.find((u) => !u.isPlayer && u.trust >= 500 && !u.undyingUsed);
-        if (bondAlly) {
-          bondAlly.undyingUsed = true;
-          targetUnit.hp = 1;
-          keyMoments.push(`${bondAlly.name}の呼びかけで${targetUnit.name}がHP1で踏みとどまった`);
-          logs.push(`　↳ 【不屈の絆】${bondAlly.name}の必死の呼びかけで${targetUnit.name}はHP1で踏みとどまった！`);
-          pushChat({
-            type: 'ally_speech',
-            speaker: bondAlly.name,
-            text: `諦めるな、${targetUnit.name}！！ まだ終わらせないっ！！`,
-          });
-          pushChat({
-            type: 'damage',
-            variant: 'heal',
-            text: `${targetUnit.name}は不屈の絆でHP1で踏みとどまった！（残HP 1/${targetUnit.maxHp}）`,
-          });
-        }
-      }
-    }
-
-    }
-
-    if (allies.every((a) => a.hp <= 0)) {
-      outcome = 'defeat';
-      logs.push(`【敗北】パーティ全員が力尽き、意識を失った……。`);
-      pushChat({
-        type: 'narration',
-        text: `パーティ全員が力尽き、意識を失った……`,
-      });
-      break;
-    }
-  }
-
-  // 規定ターン内に決着がつかなかった場合は、膠着状態からの撤退として扱う
-  if (outcome === null) {
-    outcome = 'retreat';
-    const leader = allies.find((a) => a.hp > 0) || allies[0];
-    logs.push(`【膠着】${turn}ターンに及ぶ攻防でも決着がつかず、パーティは態勢を立て直すため撤退した。`);
-    pushChat({
-      type: 'narration',
-      text: `決着がつかないまま${turn}ターンが過ぎた……パーティは撤退を決断した！`,
-    });
-    pushChat({
-      type: 'ally_speech',
-      speaker: leader.name,
-      text: 'このままじゃ埒が明かない……一度引いて立て直すぞ！',
-    });
-  }
-
-  if (outcome === 'victory' && allies[0].hp > 0 && allies[0].hp / allies[0].maxHp <= 0.2) {
-    tracker.nearDeathSurvivals = (tracker.nearDeathSurvivals || 0) + 1;
-    keyMoments.push(`${allies[0].name}は満身創痍の瀕死から逆転勝利を収めた`);
-  }
-
-  return {
-    enemyName: enemy.name,
-    outcome,
-    logs,
-    chatEvents,
-    keyMoments,
-    alliesAfter: allies,
-    updatedTracker: tracker,
-  };
-}
 
 // ランダムドロップ装備生成
 function generateRandomDroppedEquipment(level, isBoss = false) {
@@ -5188,6 +4237,300 @@ function buildFallbackBattleNarrative(saveData, missionTitle, combats, allWon) {
 // カウントタイムバトル（画面）。計算は battle_engine.js、仕様は design/battle_spec.md
 // ============================================================================
 const SKILL_DEFS = Object.fromEntries(SKILL_DATA.skills.map((sk) => [sk.id, sk]));
+
+// ---------------------------------------------------------------------------
+// スキルツリー：職種ごとの系統。レベルアップでポイントを得て、下位から順に覚える。覚えたスキルはポイントでLvを上げる
+// 状態の形：{ points, learned: { スキルID: Lv }, equippedActiveIds: [], equippedPassiveIds: [] }
+const SKILL_RULES = {
+  pointsPerLevel: 1,
+  startPoints: 1,
+  levelUpCost: 1,
+  maxLevel: 5,
+  activeSlots: 4,
+  passiveSlots: 2,
+  ...SKILL_DATA.rules,
+};
+const ROLE_SKILL_META = Object.fromEntries(SKILL_DATA.roles.map((r) => [r.id, r]));
+
+function roleSkillDefs(role) {
+  return SKILL_DATA.skills.filter((sk) => sk.role === role);
+}
+
+// そのスキルを今覚えられるか・Lvを上げられるか
+function skillLearnStatus(state, def, charLevel) {
+  const lv = state.learned[def.id] || 0;
+  const maxLv = def.maxLevel || SKILL_RULES.maxLevel;
+  if (lv > 0) {
+    if (lv >= maxLv) return { lv, canLevel: false, reason: '最大Lv' };
+    const cost = SKILL_RULES.levelUpCost;
+    return { lv, canLevel: state.points >= cost, cost, reason: state.points >= cost ? '' : 'ポイント不足' };
+  }
+  if (def.requires && !state.learned[def.requires]) return { lv: 0, visible: false, canLearn: false, reason: '前のスキルが必要' };
+  if (charLevel < (def.reqLevel || 1)) return { lv: 0, visible: true, canLearn: false, cost: def.learnCost, reason: `Lv${def.reqLevel}で習得可` };
+  const ok = state.points >= (def.learnCost || 1);
+  return { lv: 0, visible: true, canLearn: ok, cost: def.learnCost || 1, reason: ok ? '' : 'ポイント不足' };
+}
+
+// 覚える／Lvを上げる（state を直接書き換える）。新しく覚えたスキルは空き枠があれば自動で装備
+function learnOrLevelSkill(state, def, charLevel) {
+  const st = skillLearnStatus(state, def, charLevel);
+  if (st.lv > 0) {
+    if (!st.canLevel) return false;
+    state.points -= st.cost;
+    state.learned[def.id] = st.lv + 1;
+    return true;
+  }
+  if (!st.canLearn) return false;
+  state.points -= st.cost;
+  state.learned[def.id] = 1;
+  const key = def.kind === 'passive' ? 'equippedPassiveIds' : 'equippedActiveIds';
+  const slots = def.kind === 'passive' ? SKILL_RULES.passiveSlots : SKILL_RULES.activeSlots;
+  // 空き枠があれば装備。枠が埋まっていて同じ系統の下位スキルを装備していれば入れ替える
+  const lowerIdx = state[key].indexOf(def.requires);
+  if (state[key].length < slots) state[key].push(def.id);
+  else if (lowerIdx >= 0) state[key][lowerIdx] = def.id;
+  return true;
+}
+
+// おまかせ：上の段の新しいスキルを優先して覚え、残りは装備中のスキルのLv上げに使う
+function autoSpendSkillPoints(state, role, charLevel) {
+  const defs = roleSkillDefs(role);
+  for (let guard = 0; guard < 200 && state.points > 0; guard++) {
+    const learnable = defs
+      .filter((d) => skillLearnStatus(state, d, charLevel).canLearn)
+      .sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'active' ? -1 : 1) || b.tier - a.tier);
+    if (learnable.length && learnOrLevelSkill(state, learnable[0], charLevel)) continue;
+    const equipped = [...state.equippedActiveIds, ...state.equippedPassiveIds]
+      .map((id) => SKILL_DEFS[id])
+      .filter((d) => d && skillLearnStatus(state, d, charLevel).canLevel)
+      .sort((a, b) => (state.learned[a.id] || 0) - (state.learned[b.id] || 0));
+    if (equipped.length && learnOrLevelSkill(state, equipped[0], charLevel)) continue;
+    break;
+  }
+  return state;
+}
+
+// 職種のはじめのスキルを覚えた状態を作る。level>1 ならその分のポイントも持たせる（autoSpend で自動で振る）
+function createSkillState(role, level = 1, { autoSpend = false } = {}) {
+  const starters = roleSkillDefs(role).filter((d) => d.starter);
+  const state = {
+    points: SKILL_RULES.startPoints + Math.max(0, level - 1) * SKILL_RULES.pointsPerLevel,
+    learned: Object.fromEntries(starters.map((d) => [d.id, 1])),
+    equippedActiveIds: starters.filter((d) => d.kind === 'active').map((d) => d.id).slice(0, SKILL_RULES.activeSlots),
+    equippedPassiveIds: starters.filter((d) => d.kind === 'passive').map((d) => d.id).slice(0, SKILL_RULES.passiveSlots),
+  };
+  return autoSpend ? autoSpendSkillPoints(state, role, level) : state;
+}
+
+// 読み込んだスキルの状態を確かめる（壊れていれば作り直す）
+function normalizeSkillState(state, role, level) {
+  if (!state || typeof state !== 'object' || !state.learned || typeof state.learned !== 'object') {
+    return createSkillState(role || 'striker', level || 1, { autoSpend: true });
+  }
+  const learned = Object.fromEntries(Object.entries(state.learned).filter(([id, lv]) => SKILL_DEFS[id] && lv > 0));
+  const keep = (ids, kind, max) => (Array.isArray(ids) ? ids : []).filter((id) => learned[id] && SKILL_DEFS[id].kind === kind).slice(0, max);
+  return {
+    points: Math.max(0, Number(state.points) || 0),
+    learned,
+    equippedActiveIds: keep(state.equippedActiveIds, 'active', SKILL_RULES.activeSlots),
+    equippedPassiveIds: keep(state.equippedPassiveIds, 'passive', SKILL_RULES.passiveSlots),
+  };
+}
+
+// 装備中のアクティブスキル（戦闘で使う形）
+function equippedBattleSkills(state) {
+  if (!state) return [];
+  return (state.equippedActiveIds || []).map((id) => battleSkill(id, state.learned?.[id] || 1)).filter(Boolean);
+}
+
+// 装備中のパッシブの効果の合計
+function passiveBonuses(state) {
+  const out = { stats: {}, maxHpPct: 0, crit: 0, heal: 0, duration: 0 };
+  if (!state || !state.learned) return out;
+  for (const id of state.equippedPassiveIds || []) {
+    const def = SKILL_DEFS[id];
+    if (!def) continue;
+    const val = skillAmount({ ...def, level: state.learned[id] || 1 });
+    if (def.effect === 'p_stats') (def.stats || []).forEach((k) => (out.stats[k] = (out.stats[k] || 0) + Math.round(val)));
+    else if (def.effect === 'p_maxhp') out.maxHpPct += val;
+    else if (def.effect === 'p_crit') out.crit += val;
+    else if (def.effect === 'p_heal') out.heal += val;
+    else if (def.effect === 'p_duration') out.duration += Math.round(val);
+  }
+  return out;
+}
+
+const STAT_SHORT = { str: '筋力', vit: '耐久', agi: '敏捷', int: '知力', mnd: '精神', luk: '幸運' };
+
+// パッシブの効き目を短く
+function passiveEffectSummary(def, level) {
+  const v = Math.round(skillAmount({ ...def, level }));
+  if (def.effect === 'p_stats') return `${(def.stats || []).map((k) => STAT_SHORT[k]).join('・')} +${v}`;
+  if (def.effect === 'p_maxhp') return `最大HP +${v}%`;
+  if (def.effect === 'p_crit') return `会心率 +${v}%`;
+  if (def.effect === 'p_heal') return `回復量 +${v}%`;
+  if (def.effect === 'p_duration') return `強化・弱体の続く回数 +${v}`;
+  return def.desc;
+}
+
+function skillSummaryAt(def, level) {
+  return def.kind === 'passive' ? passiveEffectSummary(def, level) : skillEffectSummary({ ...def, level });
+}
+
+// 編成・人物 → スキル：職種の系統ごとに、覚える・Lvを上げる・装備する
+function SkillTreePanel({ state, role, level, weaponType, onChange }) {
+  const roleMeta = ROLE_SKILL_META[role] || { label: '冒険者' };
+  const defs = roleSkillDefs(role);
+  const lines = [];
+  defs.forEach((d) => {
+    let g = lines.find((x) => x.name === d.line && x.kind === d.kind);
+    if (!g) lines.push((g = { name: d.line, kind: d.kind, defs: [] }));
+    g.defs.push(d);
+  });
+  lines.forEach((g) => g.defs.sort((a, b) => a.tier - b.tier));
+  const update = (fn) => {
+    const next = JSON.parse(JSON.stringify(state));
+    if (fn(next) !== false) onChange(next);
+  };
+  const toggleEquip = (def) =>
+    update((st) => {
+      const key = def.kind === 'passive' ? 'equippedPassiveIds' : 'equippedActiveIds';
+      const slots = def.kind === 'passive' ? SKILL_RULES.passiveSlots : SKILL_RULES.activeSlots;
+      if (st[key].includes(def.id)) st[key] = st[key].filter((id) => id !== def.id);
+      else if (st[key].length < slots) st[key].push(def.id);
+      else return false;
+      return true;
+    });
+
+  const activeCount = state.equippedActiveIds.length;
+  const passiveCount = state.equippedPassiveIds.length;
+
+  return (
+    <div className="space-y-3 text-xs">
+      <section className="bg-slate-900 border border-amber-700/40 rounded-2xl p-3 space-y-2">
+        <div className="flex items-center gap-2">
+          <div className="flex-1 min-w-0">
+            <div className="font-extrabold text-amber-200 text-sm">{roleMeta.label}のスキル</div>
+            <div className="text-[10px] text-slate-400">
+              装備中：アクティブ {activeCount}/{SKILL_RULES.activeSlots}・パッシブ {passiveCount}/{SKILL_RULES.passiveSlots}
+            </div>
+          </div>
+          <div className="text-center px-3 py-1 rounded-xl bg-amber-950 border border-amber-500/60">
+            <div className="text-[9px] text-amber-300">スキルポイント</div>
+            <div className="text-lg font-black text-amber-100 leading-none">{state.points}</div>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <p className="flex-1 text-[10px] text-slate-400 leading-snug">
+            レベルが上がるとポイントが{SKILL_RULES.pointsPerLevel}増えます。下のスキルを覚えると、同じ系統の上のスキルが現れます。
+          </p>
+          <button
+            type="button"
+            disabled={state.points <= 0}
+            onClick={() => update((st) => autoSpendSkillPoints(st, role, level) && true)}
+            className="px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-600 text-[11px] font-extrabold text-slate-100 disabled:opacity-40 shrink-0"
+          >
+            おまかせで振る
+          </button>
+        </div>
+      </section>
+
+      {lines.map((g) => (
+        <section key={`${g.kind}_${g.name}`} className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2">
+          <h3 className={`font-extrabold ${g.kind === 'passive' ? 'text-emerald-200' : 'text-amber-200'}`}>
+            {g.name}の系統
+            <span className="ml-1 text-[10px] text-slate-400 font-bold">{g.kind === 'passive' ? 'パッシブ' : 'アクティブ'}</span>
+          </h3>
+          {g.defs.map((def) => {
+            const st = skillLearnStatus(state, def, level);
+            const lv = st.lv;
+            if (lv === 0 && st.visible === false) {
+              const prev = SKILL_DEFS[def.requires];
+              return (
+                <div key={def.id} className="rounded-xl border border-dashed border-slate-700 px-3 py-2 text-[10px] text-slate-500">
+                  🔒 {def.tier}段目：《{prev ? prev.name : '前のスキル'}》を覚えると現れます
+                </div>
+              );
+            }
+            const key = def.kind === 'passive' ? 'equippedPassiveIds' : 'equippedActiveIds';
+            const slots = def.kind === 'passive' ? SKILL_RULES.passiveSlots : SKILL_RULES.activeSlots;
+            const equipped = state[key].includes(def.id);
+            const full = !equipped && state[key].length >= slots;
+            const mismatch =
+              lv > 0 && def.kind === 'active' && isOffensiveSkill(def) && (def.resource === 'mp' ? 'magic' : 'physical') !== weaponType;
+            const maxLv = def.maxLevel || SKILL_RULES.maxLevel;
+            return (
+              <div
+                key={def.id}
+                className={`rounded-xl border p-2.5 space-y-1 ${
+                  equipped ? (def.kind === 'passive' ? 'border-emerald-500/60 bg-emerald-950/20' : 'border-amber-400/60 bg-amber-950/20') : lv > 0 ? 'border-slate-700 bg-slate-950' : 'border-slate-800 bg-slate-950/50'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className={`font-extrabold ${lv > 0 ? 'text-slate-100' : 'text-slate-400'}`}>{def.name}</span>
+                  <span className="text-[10px] font-bold text-slate-400">{lv > 0 ? `Lv${lv}/${maxLv}` : '未習得'}</span>
+                  {def.kind === 'active' && (
+                    <span className={`text-[10px] font-bold ${def.resource === 'mp' ? 'text-sky-300' : 'text-amber-300'}`}>
+                      {def.resource === 'mp' ? 'MP' : 'SP'} {def.cost}
+                    </span>
+                  )}
+                  {mismatch && (
+                    <span className="px-1.5 py-0.5 rounded border border-rose-500/50 bg-rose-950 text-rose-200 text-[9px] font-extrabold">
+                      今の武器では使えない
+                    </span>
+                  )}
+                </div>
+                <div className="text-[10px] text-emerald-200/90">
+                  {skillSummaryAt(def, Math.max(1, lv))}
+                  {lv > 0 && lv < maxLv && <span className="text-slate-400">　→ 次のLv：{skillSummaryAt(def, lv + 1)}</span>}
+                </div>
+                <p className="text-[10px] text-slate-400 leading-snug">{def.desc}</p>
+                <div className="flex items-center gap-1.5 pt-0.5">
+                  {lv === 0 ? (
+                    <button
+                      type="button"
+                      disabled={!st.canLearn}
+                      onClick={() => update((s2) => learnOrLevelSkill(s2, def, level))}
+                      className="px-2.5 py-1 rounded-lg bg-amber-600 text-slate-950 text-[10px] font-extrabold disabled:bg-slate-800 disabled:text-slate-500"
+                    >
+                      覚える（{st.cost}ポイント）
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={!st.canLevel}
+                        onClick={() => update((s2) => learnOrLevelSkill(s2, def, level))}
+                        className="px-2.5 py-1 rounded-lg bg-amber-700 text-slate-50 text-[10px] font-extrabold disabled:bg-slate-800 disabled:text-slate-500"
+                      >
+                        {lv >= maxLv ? '最大Lv' : `Lvを上げる（${st.cost}ポイント）`}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={full}
+                        onClick={() => toggleEquip(def)}
+                        className={`px-2.5 py-1 rounded-lg text-[10px] font-extrabold ${
+                          equipped
+                            ? def.kind === 'passive'
+                              ? 'bg-emerald-500 text-slate-950'
+                              : 'bg-amber-400 text-slate-950'
+                            : 'bg-slate-800 text-slate-200 disabled:opacity-40'
+                        }`}
+                      >
+                        {equipped ? '装備中（外す）' : full ? '枠がいっぱい' : '装備する'}
+                      </button>
+                    </>
+                  )}
+                  {lv === 0 && !st.canLearn && st.reason && <span className="text-[10px] text-slate-500">{st.reason}</span>}
+                </div>
+              </div>
+            );
+          })}
+        </section>
+      ))}
+    </div>
+  );
+}
 
 // スキル表の定義＋スキルLv → 戦闘で使う形（セリフ用に物理／魔法／支援の区分も付ける）
 function battleSkill(id, level = 1) {
@@ -5317,8 +4660,141 @@ function buildEnemyUnit(spec, isBoss, partySize) {
     magDef: Math.round(attr.mnd * ENEMY_DEF_FACTOR * dMult),
     magicRate: arch.magicRate,
     aoeRate: ENEMY_AOE_RATE[difficulty] + (isBoss ? ENEMY_AOE_BOSS_BONUS : 0),
-    speedMult: Math.max(1, ENEMY_ACTIONS[difficulty][isBoss ? 1 : 0] - (partySize <= 2 ? 1 : 0)),
+    speedMult: Math.max(1, ENEMY_ACTIONS[difficulty][isBoss ? 1 : 0] - (partySize <= 2 ? SMALL_PARTY_ACTION_RELIEF : 0)),
   };
+}
+
+// ---------------------------------------------------------------------------
+// 本編の戦闘：セーブから戦う人を作り、終わったら従来の戦闘結果の形に戻す
+function battleAllyFromSave(saveData) {
+  const res = saveData.status.resources;
+  const bonus = passiveBonuses(saveData.skills);
+  const hpScale = 1 + bonus.maxHpPct / 100;
+  return {
+    id: 'player',
+    name: saveData.profile.name,
+    isPlayer: true,
+    gender: saveData.profile.gender || 'male',
+    firstPerson: saveData.profile.firstPerson || (saveData.profile.gender === 'male' ? '俺' : '私'),
+    combatRole: saveData.profile.role,
+    formation: saveData.profile.formation || 'middle',
+    stance: saveData.profile.stance || 'balanced',
+    trust: 1000,
+    portrait: saveData.profile.portrait || null,
+    weaponType: getWeaponType(saveData.equipments?.weapon),
+    attr: getEffectiveAttributes(saveData),
+    hpScale,
+    hp: Math.round(res.hp.current * hpScale),
+    maxHp: Math.round(res.hp.max * hpScale),
+    sp: res.sp.current,
+    maxSp: res.sp.max,
+    mp: res.mp.current,
+    maxMp: res.mp.max,
+    skills: equippedBattleSkills(saveData.skills),
+    passives: { crit: bonus.crit, heal: bonus.heal, duration: bonus.duration },
+  };
+}
+
+function battleAllyFromMember(m) {
+  const bonus = passiveBonuses(m.skills);
+  const hpScale = 1 + bonus.maxHpPct / 100;
+  return {
+    id: m.id,
+    name: m.name,
+    isPlayer: false,
+    gender: m.gender || 'female',
+    firstPerson: m.firstPerson || '私',
+    combatRole: m.combatRole || 'striker',
+    formation: m.formation || 'front',
+    stance: m.stance || 'balanced',
+    trust: m.trust || 20,
+    portrait: m.portrait || null,
+    weaponType: getWeaponType(m.equipments?.weapon),
+    attr: getMemberEffectiveAttributes(m),
+    hpScale,
+    hp: Math.round(m.resources.hp.current * hpScale),
+    maxHp: Math.round(m.resources.hp.max * hpScale),
+    sp: m.resources.sp.current,
+    maxSp: m.resources.sp.max,
+    mp: m.resources.mp.current,
+    maxMp: m.resources.mp.max,
+    skills: equippedBattleSkills(m.skills),
+    passives: { crit: bonus.crit, heal: bonus.heal, duration: bonus.duration },
+  };
+}
+
+// enemySpec = { name, level, archetype, isTightDifficulty, difficulty, effects: ダイスの効果 }
+function createMissionBattle(saveData, enemySpec, isBoss) {
+  const allyList = [battleAllyFromSave(saveData), ...(saveData.party || []).map(battleAllyFromMember)];
+  const fxList = enemySpec.effects || [];
+  const has = (id) => fxList.some((e) => e.id === id);
+  const maxDaily = saveData.worldState?.maxMissionsPerDay || 3;
+  const missionsLeft = Math.max(1, maxDaily - (saveData.worldState?.missionsToday || 0));
+  // 敵の速さはパーティの平均敏捷を基準にする（従来の「1ターンに何回動くか」を保つ）。敵の敏捷の高さは少しだけ効かせる
+  const enemy = buildEnemyUnit({ ...enemySpec, id: 'e1' }, isBoss, allyList.length);
+  const avgAgi = allyList.reduce((t, a) => t + a.attr.agi, 0) / allyList.length;
+  enemy.speedMult *= Math.pow(avgAgi / Math.max(1, enemy.attr.agi), 1 - ENEMY_SPEED_AGI_WEIGHT);
+  return createBattle({
+    allies: allyList,
+    enemies: [enemy],
+    fx: {
+      firstStrike: has('firstStrike'),
+      shaken: has('shaken'),
+      terrain: has('terrain'),
+      fatigue: has('fatigue'),
+      freeSkillUnitId: fxList.find((e) => e.id === 'inspiration')?.unitId || null,
+    },
+    ctx: {
+      tactics: saveData.tactics || {},
+      // 調子は主人公の攻撃力に、気分は会心率に効く
+      condPowerMult: 1 + ((CONDITION_META[saveData.status.condition]?.regenMult || 1) - 1) * 0.4,
+      moodCrit: MOOD_META[saveData.status.mood]?.critBonus || 0,
+      dailyBuff: saveData.worldState?.activeDailyBuff || null,
+      laterMissions: missionsLeft - 1,
+      escort: saveData.escortCompanion ? { id: 'escort', name: saveData.escortCompanion.name } : null,
+      formationLabels: Object.fromEntries(Object.values(FORMATION_META).map((f) => [f.id, f.label])),
+    },
+  });
+}
+
+// 戦闘の状態 → 従来の戦闘結果（computeStepResolution が受け取る形）
+function battleToCombatResult(state, saveData) {
+  const r = toCombatResult(state);
+  const tracker = { ...(saveData.actionTracker || {}) };
+  Object.entries(r.updatedTracker || {}).forEach(([k, v]) => (tracker[k] = (tracker[k] || 0) + v));
+  const alliesAfter = r.alliesAfter.map((a) => {
+    const scale = a.hpScale || 1;
+    return { ...a, hp: Math.max(0, Math.round(a.hp / scale)), maxHp: Math.round(a.maxHp / scale) };
+  });
+  const player = alliesAfter[0];
+  const keyMoments = [...r.keyMoments];
+  if (r.outcome === 'victory' && player.hp > 0 && player.hp / player.maxHp <= 0.2) {
+    tracker.nearDeathSurvivals = (tracker.nearDeathSurvivals || 0) + 1;
+    keyMoments.push(`${player.name}は満身創痍の瀕死から逆転勝利を収めた`);
+  }
+  return { ...r, alliesAfter, keyMoments, updatedTracker: tracker };
+}
+
+// 依頼の途中（行程・戦闘）をセーブとは別に保存し、ページが消えても続きから再開する
+const QUEST_KEY = 'chronicle_of_guilds_v5_quest';
+function loadQuestInProgress(save) {
+  try {
+    const raw = localStorage.getItem(QUEST_KEY);
+    if (!raw || !save) return null;
+    const q = JSON.parse(raw);
+    if (!q || q.name !== save.profile.name || q.day !== save.worldState.day || !q.activeQuest) return null;
+    return q;
+  } catch (_e) {
+    return null;
+  }
+}
+function persistQuestInProgress(save, activeQuest, battle) {
+  try {
+    if (!save || !activeQuest) localStorage.removeItem(QUEST_KEY);
+    else localStorage.setItem(QUEST_KEY, JSON.stringify({ name: save.profile.name, day: save.worldState.day, activeQuest, battle: battle || null }));
+  } catch (_e) {
+    // 容量不足などは無視（再開できないだけ）
+  }
 }
 
 // 敵の仮アイコン（タイプ別）。画像が用意されたら差し替える
@@ -5417,7 +4893,7 @@ function BattleUnit({ unit, hp, highlight, acting, selectable, onSelect, popup, 
       type="button"
       disabled={!selectable}
       onClick={selectable ? onSelect : undefined}
-      className={`relative flex flex-col items-center gap-0.5 ${big ? 'w-28' : small ? 'w-[58px]' : 'w-[68px]'} ${down ? 'opacity-40 grayscale' : ''} ${
+      className={`relative flex flex-col items-center gap-0.5 ${big ? 'w-28' : unit.side === 'enemy' ? 'w-24' : small ? 'w-[58px]' : 'w-[68px]'} ${down ? 'opacity-40 grayscale' : ''} ${
         selectable ? 'animate-pulse' : ''
       }`}
     >
@@ -5428,7 +4904,12 @@ function BattleUnit({ unit, hp, highlight, acting, selectable, onSelect, popup, 
       >
         <UnitFace unit={unit} size={big ? 'lg' : small ? 'sm' : 'md'} />
       </div>
-      <div className={`w-full text-center truncate font-bold ${big ? 'text-[11px]' : 'text-[10px]'} text-slate-200`}>{unit.name}</div>
+      <div
+        className={`w-full text-center font-bold ${big ? 'text-[11px]' : 'text-[10px]'} text-slate-200 ${unit.side === 'enemy' ? 'leading-tight' : 'truncate'}`}
+        style={unit.side === 'enemy' ? { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' } : undefined}
+      >
+        {unit.name}
+      </div>
       <MiniBar value={hp} max={unit.maxHp} color={unit.side === 'enemy' ? 'bg-red-500' : hpColor} />
       {unit.side === 'ally' && (
         <div className="text-[9px] leading-none text-slate-300 tabular-nums">
@@ -5893,6 +5374,8 @@ export function BattleDemo() {
 
 export default function App() {
   const [saveData, setSaveData] = useState(() => loadFromAnyBackup());
+  // 前回の依頼の途中（あれば）：行程と戦闘を続きから再開する
+  const [restoredQuest] = useState(() => loadQuestInProgress(saveData));
   const [activeTab, setActiveTab] = useState('adventure');
   const [selectedGuildTab, setSelectedGuildTab] = useState('subjugation');
   const [townSubTab, setTownSubTab] = useState('tavern');
@@ -5904,7 +5387,8 @@ export default function App() {
   const [createName, setCreateName] = useState('アレン');
   const [createGender, setCreateGender] = useState('male');
   const [createPortrait, setCreatePortrait] = useState('');
-  const [createStyle, setCreateStyle] = useState('physical');
+  const [createRole, setCreateRole] = useState('striker');
+  const createStyle = ROLE_SKILL_META[createRole]?.style || 'physical';
   const [isEditingPortrait, setIsEditingPortrait] = useState(false);
   const [createGoal, setCreateGoal] = useState('辺境から名を上げ、いつか自分だけの酒場兼ギルド支部を構える');
   const [createStrategy, setCreateStrategy] = useState('敏捷と剣技を磨き、仲間の隊列と引き際を見極めて堅実に生き延びる');
@@ -5922,12 +5406,11 @@ export default function App() {
   const [editSpecialty, setEditSpecialty] = useState('');
 
   // 依頼進行・ダイス・戦闘レポート・モーダル状態
-  const [activeQuest, setActiveQuest] = useState(null);
+  const [activeQuest, setActiveQuest] = useState(() => restoredQuest?.activeQuest || null);
+  // 戦闘中：{ id, state, events, title, isBoss, remainingEffects }。state は1手ごとに liveBattleRef と別保存に書く
+  const [liveBattle, setLiveBattle] = useState(() => restoredQuest?.battle || null);
+  const liveBattleRef = useRef(restoredQuest?.battle || null);
   const [dicePopup, setDicePopup] = useState(null);
-  const [liveCombatModal, setLiveCombatModal] = useState(null);
-  const [combatVisibleCount, setCombatVisibleCount] = useState(0);
-  const [combatPlaybackMs, setCombatPlaybackMs] = useState(500);
-  const combatChatEndRef = useRef(null);
   const [battleReport, setBattleReport] = useState(null);
   const [popupQueue, setPopupQueue] = useState([]);
   const [isGenerating, setIsGenerating] = useState(false);
@@ -5993,24 +5476,10 @@ export default function App() {
     }
   }, [activeTab, talkTargetId, saveData?.talkHistories]);
 
-  // リアルタイム戦闘チャットの0.5秒ステップ進行＆自動スクロール
+  // 依頼の途中（行程・戦闘）を別保存：依頼が終わったら消す
   useEffect(() => {
-    if (!liveCombatModal) return;
-    const total = liveCombatModal.sim?.chatEvents?.length || 0;
-    if (combatVisibleCount >= total) return;
-
-    const timer = setTimeout(() => {
-      setCombatVisibleCount((prev) => Math.min(total, prev + 1));
-    }, combatPlaybackMs);
-
-    return () => clearTimeout(timer);
-  }, [liveCombatModal, combatVisibleCount, combatPlaybackMs]);
-
-  useEffect(() => {
-    if (liveCombatModal && combatChatEndRef.current) {
-      combatChatEndRef.current.scrollIntoView({ behavior: 'smooth' });
-    }
-  }, [liveCombatModal, combatVisibleCount]);
+    if (saveData) persistQuestInProgress(saveData, activeQuest, liveBattleRef.current);
+  }, [activeQuest, liveBattle]);
 
   const enqueuePopups = (items) => {
     if (!Array.isArray(items) || items.length === 0) return;
@@ -6056,14 +5525,15 @@ export default function App() {
     const majorEvt = generateWorldEvent('major', 1);
 
     const initialData = {
-      version: 4,
+      version: 5,
       profile: {
         name: cleanName,
         gender: createGender,
         firstPerson: createGender === 'male' ? '俺' : '私',
         portrait: createPortrait || pickPortrait(createGender, null),
+        role: createRole,
         combatStyle: createStyle,
-        formation: 'middle',
+        formation: ROLE_META[createRole]?.defaultFormation || 'middle',
         stance: 'balanced',
         freeText: {
           lifeGoal: createGoal.trim() || '辺境から名を上げる',
@@ -6128,21 +5598,7 @@ export default function App() {
       },
       inventoryEquipments: [],
       lootBag: [],
-      skills: {
-        active: STARTER_ACTIVE_SKILLS[createStyle].map((sk) => ({ ...sk })),
-        passive: [
-          {
-            id: 'sk_init_pas_vigil',
-            name: '旅人の警戒眼',
-            passiveType: 'stat_boost_agile',
-            passiveValue: 2,
-            masteryLevel: 1,
-            description: '装備中、敏捷と幸運がそれぞれ +2 上昇する。',
-          },
-        ],
-        equippedActiveIds: STARTER_ACTIVE_SKILLS[createStyle].map((sk) => sk.id),
-        equippedPassiveIds: ['sk_init_pas_vigil'],
-      },
+      skills: createSkillState(createRole, 1),
       party: [],
       escortCompanion: null,
       tavernCandidates: [0, 1, 2, 3].map(() => generateSingleTavernCandidate(1, createTraits)),
@@ -6478,22 +5934,10 @@ export default function App() {
         '各能力値が上昇し、生命力・体力・魔力が全回復しました',
       ];
 
-      if (nextSave.status.level % 2 === 0 && nextSave.skills.active.length + nextSave.skills.passive.length < 10) {
-        const inspired = generateInspiredSkillForPlayer(nextSave);
-        if (inspired.kind === 'active') {
-          nextSave.skills.active.push(inspired.skill);
-          if (nextSave.skills.equippedActiveIds.length < 2) {
-            nextSave.skills.equippedActiveIds.push(inspired.skill.id);
-          }
-          lvBullets.push(`【新スキル閃き】アクティブ技《${inspired.skill.name}》を習得！`);
-        } else {
-          nextSave.skills.passive.push(inspired.skill);
-          if (nextSave.skills.equippedPassiveIds.length < 2) {
-            nextSave.skills.equippedPassiveIds.push(inspired.skill.id);
-          }
-          lvBullets.push(`【新スキル閃き】パッシブ特性《${inspired.skill.name}》を習得！`);
-        }
-      }
+      nextSave.skills.points = (nextSave.skills.points || 0) + SKILL_RULES.pointsPerLevel;
+      lvBullets.push(
+        `スキルポイント+${SKILL_RULES.pointsPerLevel}（残り${nextSave.skills.points}）。「編成・人物」の「スキル」で新しいスキルを覚えられます`
+      );
 
       summaryNotes.push(...lvBullets);
       clearFacts.push(`${nextSave.profile.name}は経験を積み Lv.${nextSave.status.level} に成長した`);
@@ -6517,6 +5961,8 @@ export default function App() {
         ally.resources.sp.current = ally.resources.sp.max;
         ally.resources.mp.max += 5;
         ally.resources.mp.current = ally.resources.mp.max;
+        ally.skills = normalizeSkillState(ally.skills, ally.combatRole, ally.level);
+        ally.skills.points += SKILL_RULES.pointsPerLevel;
 
         const allyLvBullets = [`${ally.name}が Lv.${ally.level} に成長！`];
         summaryNotes.push(...allyLvBullets);
@@ -6645,13 +6091,35 @@ export default function App() {
   const applyStepResolution = (res, sceneId) => {
     if (!res) return;
     setSaveData(res.nextSave);
-    setLiveCombatModal(null);
+    liveBattleRef.current = null;
+    setLiveBattle(null);
     setDicePopup(null);
     setActiveQuest(res.nextActiveQuest);
     if (res.battleReport) setBattleReport(res.battleReport);
     if (res.popups.length > 0) {
       enqueuePopups(res.popups.map(({ withScene, ...p }) => (withScene && sceneId ? { ...p, sceneId } : p)));
     }
+  };
+
+  // 戦闘が終わった：結果を依頼に反映し、決着がつけば完了場面の会話を作り始める
+  const handleBattleFinish = (state) => {
+    const lb = liveBattleRef.current;
+    if (!lb || !activeQuest) return;
+    const sim = battleToCombatResult(state, saveData);
+    const resolution = computeStepResolution(sim, {
+      isBoss: lb.isBoss,
+      foundLoot: null,
+      foundYen: 0,
+      remainingEffects: lb.remainingEffects,
+    });
+    const sceneId = resolution.sceneSpec ? startScene(resolution.sceneSpec) : null;
+    applyStepResolution(resolution, sceneId);
+  };
+
+  const handleBattleUpdate = (state, events) => {
+    if (!liveBattleRef.current) return;
+    liveBattleRef.current = { ...liveBattleRef.current, state, events };
+    persistQuestInProgress(saveData, activeQuest, liveBattleRef.current);
   };
 
   const handleConfirmStepOutcome = () => {
@@ -6688,23 +6156,22 @@ export default function App() {
         hurt(battleSave.status.resources);
         battleSave.party.forEach((m) => hurt(m.resources));
       }
-      const sim = simulatePartyCombat(
+      const battle = createMissionBattle(
         battleSave,
         { ...eSpec, difficulty: mission.difficulty || 'normal', effects: allEffects },
         isBoss
       );
-      // 結果をこの時点で確定し、依頼の決着がつく場合は完了場面の会話を戦闘チャット再生中に先行生成する
-      const resolution = computeStepResolution(sim, { isBoss, foundLoot: null, foundYen: 0, remainingEffects });
-      const sceneId = resolution.sceneSpec ? startScene(resolution.sceneSpec) : null;
-      setDicePopup(null);
-      setCombatVisibleCount(1);
-      setLiveCombatModal({
-        stepName: dicePopup.step.name,
+      const lb = {
+        id: `battle_${Date.now()}`,
+        state: battle,
+        events: [],
+        title: `${dicePopup.step.name}：${eSpec.name}${isBoss ? '（ボス）' : ''}`,
         isBoss,
-        sim,
-        resolution,
-        sceneId,
-      });
+        remainingEffects,
+      };
+      liveBattleRef.current = lb;
+      setDicePopup(null);
+      setLiveBattle(lb);
       return;
     }
 
@@ -7738,6 +7205,18 @@ ${combatsText}
             </button>
           </div>
 
+          {(() => {
+            try {
+              return localStorage.getItem(LEGACY_SAVE_KEY);
+            } catch (_e) {
+              return null;
+            }
+          })() && (
+            <div className="rounded-xl border border-amber-600/50 bg-amber-950/40 p-3 text-[11px] text-amber-100 leading-relaxed">
+              戦闘がカウントタイムバトルに、スキルが職種ごとのスキルツリーに新しくなりました。これに合わせて、冒険を新しく始めます（以前の記録はこの端末に残してありますが、新しい版では読み込めません）。
+            </div>
+          )}
+
           {showImportBox && (
             <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 space-y-2 text-xs">
               <div className="font-bold text-amber-300">保存済みJSONファイルから冒険を再開</div>
@@ -7815,28 +7294,31 @@ ${combatsText}
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-amber-200 mb-1">戦い方の系統</label>
+              <label className="block text-xs font-bold text-amber-200 mb-1">職種</label>
               <div className="grid grid-cols-2 gap-2">
-                {[
-                  { id: 'physical', label: '物理系', desc: '剣で戦う。筋力で攻め、SPを使う' },
-                  { id: 'magic', label: '魔法系', desc: '杖で戦う。知力で攻め、MPを使う' },
-                ].map((opt) => (
+                {SKILL_DATA.roles.map((opt) => (
                   <button
                     key={opt.id}
                     type="button"
-                    onClick={() => setCreateStyle(opt.id)}
-                    aria-pressed={createStyle === opt.id}
+                    onClick={() => setCreateRole(opt.id)}
+                    aria-pressed={createRole === opt.id}
                     className={`py-2 px-2 rounded-lg text-left border transition ${
-                      createStyle === opt.id
-                        ? `${ATTACK_TYPE_META[opt.id].badge} border-2`
+                      createRole === opt.id
+                        ? `${ATTACK_TYPE_META[opt.style].badge} border-2`
                         : 'bg-slate-950 border-slate-700 text-slate-400'
                     }`}
                   >
-                    <span className="block text-xs font-extrabold">{opt.label}</span>
-                    <span className="block text-[10px] mt-0.5 opacity-80">{opt.desc}</span>
+                    <span className="block text-xs font-extrabold">
+                      {opt.label}
+                      <span className="ml-1 text-[9px] font-bold opacity-80">
+                        {opt.style === 'magic' ? '魔法・MP' : '物理・SP'}／{FORMATION_META[opt.formation]?.label}
+                      </span>
+                    </span>
+                    <span className="block text-[10px] mt-0.5 opacity-80 leading-snug">{opt.desc}</span>
                   </button>
                 ))}
               </div>
+              <p className="text-[10px] text-slate-400 mt-1">職種ごとにスキルの系統（ツリー）が違います。あとから変えることはできません。</p>
             </div>
 
             <div>
@@ -10465,144 +9947,26 @@ ${combatsText}
                   </div>
                 )}
 
-                {/* サブタブ④：スキル（最大2枠ずつの着脱切替対応） */}
-                {partySubTab === 'skill' && (() => {
-                  const unitActives = isPlayerSelected ? skills.active : activeUnit.activeSkills || [];
-                  const unitPassives = isPlayerSelected ? skills.passive : activeUnit.passiveSkills || [];
-                  const eqActIds = isPlayerSelected ? skills.equippedActiveIds : activeUnit.equippedActiveIds || [];
-                  const eqPasIds = isPlayerSelected ? skills.equippedPassiveIds : activeUnit.equippedPassiveIds || [];
-                  const unitWeapon = isPlayerSelected ? equipments.weapon : activeUnit.equipments?.weapon;
-                  const unitWeaponType = getWeaponType(unitWeapon);
-                  const weaponMeta = ATTACK_TYPE_META[unitWeaponType];
-
-                  const handleToggleSkillEquip = (kind, skillId) => {
-                    const nextSave = safeClone(saveData);
-                    if (isPlayerSelected) {
-                      const arrKey = kind === 'active' ? 'equippedActiveIds' : 'equippedPassiveIds';
-                      const cur = nextSave.skills[arrKey] || [];
-                      if (cur.includes(skillId)) {
-                        nextSave.skills[arrKey] = cur.filter((id) => id !== skillId);
-                      } else if (cur.length < 2) {
-                        nextSave.skills[arrKey] = [...cur, skillId];
-                      } else {
-                        nextSave.skills[arrKey] = [cur[1], skillId];
+                {/* サブタブ④：スキル（職種の系統ツリー・アクティブ4枠／パッシブ2枠） */}
+                {partySubTab === 'skill' && (
+                  <SkillTreePanel
+                    key={isPlayerSelected ? 'player' : activeUnit.id}
+                    state={isPlayerSelected ? skills : activeUnit.skills || createSkillState(activeUnit.combatRole, activeUnit.level || 1)}
+                    role={isPlayerSelected ? saveData.profile.role : activeUnit.combatRole}
+                    level={isPlayerSelected ? saveData.status.level : activeUnit.level || 1}
+                    weaponType={getWeaponType(isPlayerSelected ? equipments.weapon : activeUnit.equipments?.weapon)}
+                    onChange={(nextState) => {
+                      const nextSave = safeClone(saveData);
+                      if (isPlayerSelected) nextSave.skills = nextState;
+                      else {
+                        const member = nextSave.party.find((m) => m.id === activeUnit.id);
+                        if (!member) return;
+                        member.skills = nextState;
                       }
-                    } else {
-                      const member = nextSave.party.find((m) => m.id === activeUnit.id);
-                      if (!member) return;
-                      const arrKey = kind === 'active' ? 'equippedActiveIds' : 'equippedPassiveIds';
-                      const cur = member[arrKey] || [];
-                      if (cur.includes(skillId)) {
-                        member[arrKey] = cur.filter((id) => id !== skillId);
-                      } else if (cur.length < 2) {
-                        member[arrKey] = [...cur, skillId];
-                      } else {
-                        member[arrKey] = [cur[1], skillId];
-                      }
-                    }
-                    setSaveData(nextSave);
-                  };
-
-                  return (
-                    <div className="space-y-3 text-xs">
-                      <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2">
-                        <h3 className="font-extrabold text-amber-200">
-                          アクティブスキル（装備中 {eqActIds.length}/2）
-                        </h3>
-                        <div className="flex items-center gap-1.5 flex-wrap text-[10px] text-slate-400">
-                          <span>武器：{unitWeapon?.name || '素手'}</span>
-                          <span className={`px-1.5 py-0.5 rounded border font-extrabold ${weaponMeta.badge}`}>
-                            {weaponMeta.label}（{weaponMeta.resourceLabel}を使う）
-                          </span>
-                          <span>— {weaponMeta.label}スキルと支援スキルが使えます</span>
-                        </div>
-                        {unitActives.map((sk) => {
-                          const isEq = eqActIds.includes(sk.id);
-                          const skType = getSkillType(sk);
-                          const usable = isSkillUsableWithWeapon(sk, unitWeaponType);
-                          return (
-                            <div
-                              key={sk.id}
-                              className={`bg-slate-950 border rounded-xl p-2.5 space-y-1.5 ${
-                                isEq ? 'border-amber-400/60' : 'border-slate-800'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="flex items-center gap-1.5 flex-wrap min-w-0">
-                                  <span className={`font-extrabold ${usable ? 'text-slate-100' : 'text-slate-500'}`}>{sk.name}</span>
-                                  <span
-                                    className={`px-1.5 py-0.5 rounded border text-[9px] font-extrabold ${
-                                      skType === 'support'
-                                        ? 'bg-emerald-950 border-emerald-400/50 text-emerald-200'
-                                        : ATTACK_TYPE_META[skType].badge
-                                    }`}
-                                  >
-                                    {skType === 'support' ? '支援' : ATTACK_TYPE_META[skType].label}
-                                  </span>
-                                  {!usable && (
-                                    <span className="px-1.5 py-0.5 rounded border border-rose-500/50 bg-rose-950 text-rose-200 text-[9px] font-extrabold">
-                                      無効（武器が{ATTACK_TYPE_META[skType].label}ではない）
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  <span className="text-[10px] font-mono text-sky-300">
-                                    消費 {sk.resourceType.toUpperCase()} {sk.cost}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleToggleSkillEquip('active', sk.id)}
-                                    className={`px-2 py-0.5 rounded text-[10px] font-extrabold ${
-                                      isEq
-                                        ? 'bg-amber-500 text-slate-950'
-                                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                                    }`}
-                                  >
-                                    {isEq ? '装備中' : 'セット'}
-                                  </button>
-                                </div>
-                              </div>
-                              <p className="text-[10px] text-slate-400">{sk.description}</p>
-                            </div>
-                          );
-                        })}
-                      </section>
-
-                      <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2">
-                        <h3 className="font-extrabold text-emerald-200">
-                          パッシブスキル（装備中 {eqPasIds.length}/2）
-                        </h3>
-                        {unitPassives.map((ps) => {
-                          const isEq = eqPasIds.includes(ps.id);
-                          return (
-                            <div
-                              key={ps.id}
-                              className={`bg-slate-950 border rounded-xl p-2.5 space-y-1.5 ${
-                                isEq ? 'border-emerald-500/50' : 'border-slate-800'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="font-extrabold text-slate-100">{ps.name}</span>
-                                <button
-                                  type="button"
-                                  onClick={() => handleToggleSkillEquip('passive', ps.id)}
-                                  className={`px-2 py-0.5 rounded text-[10px] font-extrabold ${
-                                    isEq
-                                      ? 'bg-emerald-500 text-slate-950'
-                                      : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                                  }`}
-                                >
-                                  {isEq ? '発動中' : 'セット'}
-                                </button>
-                              </div>
-                              <p className="text-[10px] text-slate-400">{ps.description}</p>
-                            </div>
-                          );
-                        })}
-                      </section>
-                    </div>
-                  );
-                })()}
+                      setSaveData(nextSave);
+                    }}
+                  />
+                )}
               </div>
             );
           })()}
@@ -10816,185 +10180,16 @@ ${combatsText}
       </div>
 
       {/* ==================== リアルタイム戦闘チャットウインドウ（0.5秒ステップ進行） ==================== */}
-      {liveCombatModal && (() => {
-        const events = liveCombatModal.sim?.chatEvents || [];
-        const visibleEvents = events.slice(0, combatVisibleCount);
-        const isFinished = combatVisibleCount >= events.length;
-        const latestSnap = visibleEvents[visibleEvents.length - 1]?.snap || {
-          enemyHp: 100,
-          enemyMaxHp: 100,
-          allies: [],
-        };
-        const enemyHpPct = Math.max(
-          0,
-          Math.min(100, Math.round((latestSnap.enemyHp / Math.max(1, latestSnap.enemyMaxHp)) * 100))
-        );
-
-        return (
-          <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-3">
-            <div className="w-full max-w-md bg-slate-900 border-2 border-amber-400/80 rounded-2xl flex flex-col max-h-[88vh] shadow-2xl overflow-hidden">
-              <div className="bg-slate-950 border-b border-slate-800 px-3.5 py-2.5 space-y-2 shrink-0">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-[10px] font-bold text-amber-400 truncate">{liveCombatModal.stepName}</div>
-                    <div className="text-xs font-extrabold text-rose-200 truncate">
-                      敵：{liveCombatModal.sim.enemyName}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setCombatPlaybackMs((ms) => (ms === 500 ? 200 : 500))}
-                      className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-sky-300"
-                    >
-                      {combatPlaybackMs === 500 ? '速度: 0.5秒' : '速度: 0.2秒'}
-                    </button>
-                    {!isFinished && (
-                      <button
-                        type="button"
-                        onClick={() => setCombatVisibleCount(events.length)}
-                        className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-bold text-amber-300"
-                      >
-                        全表示
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="space-y-0.5">
-                  <div className="flex justify-between text-[10px] font-mono">
-                    <span className="text-rose-300 font-bold">ENEMY HP</span>
-                    <span className="text-slate-300">
-                      {latestSnap.enemyHp} / {latestSnap.enemyMaxHp}
-                    </span>
-                  </div>
-                  <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-gradient-to-r from-rose-600 to-rose-400 transition-all duration-300"
-                      style={{ width: `${enemyHpPct}%` }}
-                    />
-                  </div>
-                </div>
-
-                {latestSnap.allies && latestSnap.allies.length > 0 && (
-                  <div className="grid grid-cols-4 gap-1 pt-0.5">
-                    {latestSnap.allies.map((al) => {
-                      const pct = Math.max(0, Math.min(100, Math.round((al.hp / Math.max(1, al.maxHp)) * 100)));
-                      return (
-                        <div key={`snap_${al.id}`} className="bg-slate-900 border border-slate-800 rounded px-1.5 py-0.5">
-                          <div className="text-[9px] font-bold text-slate-200 truncate">{al.name}</div>
-                          <div className="w-full h-1 bg-slate-800 rounded-full overflow-hidden mt-0.5">
-                            <div
-                              className={`h-full transition-all duration-300 ${
-                                pct <= 25 ? 'bg-rose-500' : pct <= 55 ? 'bg-amber-400' : 'bg-emerald-400'
-                              }`}
-                              style={{ width: `${pct}%` }}
-                            />
-                          </div>
-                          <div className="text-[8px] font-mono text-right text-slate-400">
-                            {al.hp}/{al.maxHp}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              <div className="flex-1 overflow-y-auto p-3 space-y-2.5 bg-slate-950/70">
-                {visibleEvents.map((ev) => {
-                  if (ev.type === 'turn') {
-                    return (
-                      <div key={ev.id} className="py-1 text-center">
-                        <span className="inline-block px-3 py-0.5 rounded-full bg-slate-900 border border-slate-700 text-[11px] font-extrabold text-amber-300 tracking-wider">
-                          {ev.text}
-                        </span>
-                      </div>
-                    );
-                  }
-
-                  if (ev.type === 'narration') {
-                    return (
-                      <div key={ev.id} className="text-center text-xs font-bold text-slate-200 py-0.5">
-                        {ev.text}
-                      </div>
-                    );
-                  }
-
-                  if (ev.type === 'damage') {
-                    const boxStyle =
-                      ev.variant === 'enemy_hit'
-                        ? 'bg-rose-950/60 border-rose-500/60 text-rose-200'
-                        : ev.variant === 'evade'
-                        ? 'bg-sky-950/60 border-sky-400/60 text-sky-200'
-                        : ev.variant === 'heal'
-                        ? 'bg-emerald-950/60 border-emerald-400/60 text-emerald-200'
-                        : ev.variant === 'crit'
-                        ? 'bg-amber-950/70 border-amber-400/80 text-amber-200'
-                        : 'bg-slate-900/90 border-slate-600 text-slate-100';
-
-                    return (
-                      <div key={ev.id} className="flex justify-center py-0.5">
-                        <div className={`px-3 py-1 rounded-lg border text-[11px] font-extrabold text-center shadow-sm ${boxStyle}`}>
-                          ［{ev.text}］
-                        </div>
-                      </div>
-                    );
-                  }
-
-                  if (ev.type === 'enemy_speech') {
-                    return (
-                      <div key={ev.id} className="flex justify-start">
-                        <div className="max-w-[82%] bg-rose-950/45 border border-rose-500/40 rounded-2xl rounded-bl-sm px-3 py-2 text-xs text-rose-100 shadow">
-                          <div className="text-[10px] font-extrabold text-rose-300 mb-0.5">{ev.speaker}</div>
-                          <p className="leading-relaxed">「{ev.text}」</p>
-                        </div>
-                      </div>
-                    );
-                  }
-
-                  return (
-                    <div key={ev.id} className="flex justify-end">
-                      <div className="max-w-[82%] bg-sky-950/55 border border-sky-400/45 rounded-2xl rounded-br-sm px-3 py-2 text-xs text-sky-100 shadow">
-                        <div className="text-[10px] font-extrabold text-sky-300 text-right mb-0.5">{ev.speaker}</div>
-                        <p className="leading-relaxed">「{ev.text}」</p>
-                      </div>
-                    </div>
-                  );
-                })}
-                <div ref={combatChatEndRef} />
-              </div>
-
-              <div className="bg-slate-950 border-t border-slate-800 p-3 shrink-0">
-                {!isFinished ? (
-                  <div className="flex items-center justify-center gap-2 py-2 text-xs font-bold text-amber-300">
-                    <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping" />
-                    <span>戦闘進行中...（{combatVisibleCount} / {events.length}）</span>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => applyStepResolution(liveCombatModal.resolution, liveCombatModal.sceneId)}
-                    className={`w-full py-2.5 rounded-xl font-extrabold text-xs shadow-lg transition ${
-                      liveCombatModal.sim.outcome === 'victory'
-                        ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
-                        : liveCombatModal.sim.outcome === 'retreat'
-                        ? 'bg-sky-500 hover:bg-sky-400 text-slate-950'
-                        : 'bg-rose-600 hover:bg-rose-500 text-white'
-                    }`}
-                  >
-                    {liveCombatModal.sim.outcome === 'victory'
-                      ? '勝利を収めた！ 次の行程・戦果確認へ進む'
-                      : liveCombatModal.sim.outcome === 'retreat'
-                      ? '戦略撤退完了 — 街へ帰還する'
-                      : '力尽きた……結果を確認する'}
-                  </button>
-                )}
-              </div>
-            </div>
-          </div>
-        );
-      })()}
+      {liveBattle && (
+        <BattleScreen
+          key={liveBattle.id}
+          initial={liveBattle.state}
+          initialEvents={liveBattle.events || []}
+          title={liveBattle.title}
+          onUpdate={handleBattleUpdate}
+          onFinish={handleBattleFinish}
+        />
+      )}
 
       {/* ==================== 行程ダイス判定結果＆掛け合いモーダル ==================== */}
       {dicePopup && (
