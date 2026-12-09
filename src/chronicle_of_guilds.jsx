@@ -283,14 +283,15 @@ const STORY_THEMES = {
   },
 };
 
+// 回復：宿はHP・SP・MPとも全快、野営は最大値の60%まで（すでにそれ以上ならそのまま）
 const LODGING_SPOTS = [
   {
     id: 'inn_cheap_horse',
     name: '傾いた木馬亭（安宿大部屋）',
     cost: 1200,
-    hpRate: 0.65,
-    spRate: 0.8,
-    mpRate: 0.75,
+    hpRate: 1.0,
+    spRate: 1.0,
+    mpRate: 1.0,
     buffLabel: 'なし（最低限の寝床と黒パン）',
     buffType: 'none',
     desc: '1泊1,200円。騒がしい大部屋だが雨風は凌げる。',
@@ -299,9 +300,9 @@ const LODGING_SPOTS = [
     id: 'inn_red_meat',
     name: '鉄鍋と赤身肉の宿',
     cost: 3500,
-    hpRate: 0.9,
-    spRate: 1.15,
-    mpRate: 0.85,
+    hpRate: 1.0,
+    spRate: 1.0,
+    mpRate: 1.0,
     buffLabel: '翌日：最大SP+12%・物理威力強化',
     buffType: 'phys_boost',
     desc: '1泊3,500円。荒くれ冒険者に人気の肉料理が自慢の酒場宿。',
@@ -310,9 +311,9 @@ const LODGING_SPOTS = [
     id: 'inn_mage_tower',
     name: '蒼き星見の塔宿',
     cost: 4500,
-    hpRate: 0.85,
-    spRate: 0.85,
-    mpRate: 1.18,
+    hpRate: 1.0,
+    spRate: 1.0,
+    mpRate: 1.0,
     buffLabel: '翌日：最大MP+12%・魔導威力強化',
     buffType: 'magic_boost',
     desc: '1泊4,500円。香草の薫る静寂な個室で魔力循環が整う。',
@@ -322,8 +323,8 @@ const LODGING_SPOTS = [
     name: '黄金の白鳥亭（高級宿）',
     cost: 12000,
     hpRate: 1.0,
-    spRate: 1.15,
-    mpRate: 1.15,
+    spRate: 1.0,
+    mpRate: 1.0,
     minFame: 80,
     buffLabel: '翌日：全能力+6%・獲得知名度UP',
     buffType: 'royal_grace',
@@ -333,9 +334,9 @@ const LODGING_SPOTS = [
     id: 'camp_roadside',
     name: '街道脇の焚き火野営',
     cost: 500,
-    hpRate: 0.55,
-    spRate: 0.75,
-    mpRate: 0.7,
+    hpRate: 0.6,
+    spRate: 0.6,
+    mpRate: 0.6,
     buffLabel: '翌日：探索ダイス判定+1（野戦の勘）',
     buffType: 'scout_sense',
     desc: '薪代500円。夜風にあたりながら火を囲む標準的な野営。',
@@ -344,8 +345,8 @@ const LODGING_SPOTS = [
     id: 'camp_stealth',
     name: '岩陰の無灯火警戒野営',
     cost: 0,
-    hpRate: 0.35,
-    spRate: 0.65,
+    hpRate: 0.6,
+    spRate: 0.6,
     mpRate: 0.6,
     buffLabel: '翌日：会心率+12%（研ぎ澄まされた警戒心）',
     buffType: 'ambush_edge',
@@ -559,7 +560,7 @@ const AI_TIMEOUT_MS = 90000; // 夜の物語など長文の上限
 const AI_LIST_TIMEOUT_MS = 20000; // モデル一覧の取得
 const AI_SHORT_TIMEOUT_MS = 30000; // 接続テスト・会話劇など短い生成
 // 画面に表示する版。ブラウザが古い版を表示していないか確認するために使う
-const APP_BUILD = '2026-12-09 #22';
+const APP_BUILD = '2026-12-09 #23';
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
@@ -7144,12 +7145,26 @@ ${combatsText}
         ? nextSave.party.map((m) => `${m.name}（${m.freeText?.specialtyAndConnections || ''}）`).join('、')
         : '単独行動';
 
+    const lodgingPlace = STORY_PLACE_BY_INN[spot.id];
+    const lodgingDetail = [
+      spot.name,
+      lodgingPlace?.district ? `場所：${lodgingPlace.district}` : '',
+      lodgingPlace?.mood ? `雰囲気：${lodgingPlace.mood}` : '',
+      spot.desc,
+    ]
+      .filter(Boolean)
+      .join('／');
+    const isCamp = spot.id.startsWith('camp_');
     const prompt = `中世ヨーロッパ風ファンタジーRPGの「一日の終わりの物語（600〜850文字程度）」を執筆してください。
 【テーマ】${themeObj.label}（${themeObj.desc}）
 【主人公】${nextSave.profile.name}（二つ名：${nextSave.reputation.epithet.current} / 目的：${nextSave.profile.freeText.lifeGoal} / 専門：${nextSave.profile.freeText.specialtyAndConnections}）
 【仲間】${partySummary}
-【宿泊地】${spot.name}
-【${finishedDay}日目の出来事】${logsText}${encounterNote ? `\n【今夜の出会い】${encounterNote}` : ''}`;
+【今夜の宿泊地（物語の舞台）】${lodgingDetail}
+【${finishedDay}日目の出来事】${logsText}${encounterNote ? `\n【今夜の出会い】${encounterNote}` : ''}
+【書き方】
+- 物語の舞台は必ず今夜の宿泊地「${spot.name}」。冒頭でそこに${isCamp ? '野営した' : '泊まった'}ことを示し、その場所ならではの様子（${isCamp ? '焚き火・夜気・周囲の気配' : '部屋・食事・客や主人の様子'}）を描写に織り込む。
+- 昼間の出来事は、宿泊地で振り返る形で語る。別の宿や場所で夜を過ごしたように書かない。
+- titleにも宿泊地の名前か、その場所を思わせる言葉を入れる。`;
 
     const schema = {
       type: 'OBJECT',
@@ -10048,6 +10063,9 @@ ${combatsText}
                           </span>
                         </div>
                         <p className="text-[10px] text-slate-400">{spot.desc}</p>
+                        <div className="text-[10px] font-bold text-sky-300">
+                          回復：{spot.hpRate >= 1 ? 'HP・SP・MP 全快' : `HP・SP・MP 最大値の${Math.round(spot.hpRate * 100)}%まで`}
+                        </div>
                         <div className="flex items-center justify-between gap-2 pt-0.5">
                           <span className="text-[10px] text-emerald-300 font-bold truncate">{spot.buffLabel}</span>
                           <button
