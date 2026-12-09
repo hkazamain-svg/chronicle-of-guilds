@@ -4,6 +4,22 @@ import Anthropic from '@anthropic-ai/sdk';
 import PORTRAIT_MANIFEST from './portraits.generated.json';
 // 物語の下書き（story/story_draft.xlsx から scripts/import_story.py で生成）
 import STORY from './story.generated.json';
+import SKILL_DATA from './skills.generated.json';
+import {
+  createBattle,
+  startBattle,
+  step as battleStep,
+  needsInput,
+  forecastOrder,
+  commandsFor,
+  setAuto,
+  unitById,
+  EFFECT_LABELS,
+  isOffensiveSkill,
+  skillAmount,
+  skillPower,
+  skillChance,
+} from './battle_engine.js';
 
 // ============================================================================
 // 1. マスターデータ・世界観定義（中世ヨーロッパ風ファンタジー・日本円基準）
@@ -535,7 +551,7 @@ const AI_TIMEOUT_MS = 90000; // 夜の物語など長文の上限
 const AI_LIST_TIMEOUT_MS = 20000; // モデル一覧の取得
 const AI_SHORT_TIMEOUT_MS = 30000; // 接続テスト・会話劇など短い生成
 // 画面に表示する版。ブラウザが古い版を表示していないか確認するために使う
-const APP_BUILD = '2026-12-08 #18';
+const APP_BUILD = '2026-12-09 #19';
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
@@ -5168,6 +5184,686 @@ function buildFallbackBattleNarrative(saveData, missionTitle, combats, allWon) {
 // ============================================================================
 // 8. メインアプリケーションコンポーネント
 // ============================================================================
+// ============================================================================
+// カウントタイムバトル（画面）。計算は battle_engine.js、仕様は design/battle_spec.md
+// ============================================================================
+const SKILL_DEFS = Object.fromEntries(SKILL_DATA.skills.map((sk) => [sk.id, sk]));
+
+// スキル表の定義＋スキルLv → 戦闘で使う形（セリフ用に物理／魔法／支援の区分も付ける）
+function battleSkill(id, level = 1) {
+  const def = SKILL_DEFS[id];
+  if (!def) return null;
+  const category = isOffensiveSkill(def) ? (def.resource === 'mp' ? 'magic' : 'physical') : 'support';
+  return { ...def, level, category };
+}
+
+const SKILL_EFFECT_LABELS = {
+  damage: '攻撃',
+  damage_stun: '攻撃＋気絶',
+  charge: '溜め攻撃',
+  heal: '回復',
+  buff_atk: '攻撃強化',
+  buff_def: '防御強化',
+  buff_spd: '素早さ強化',
+  debuff_atk: '攻撃弱体',
+  debuff_def: '防御弱体',
+  debuff_spd: '素早さ弱体',
+  debuff_hit: '命中弱体',
+  taunt: '挑発',
+};
+const SKILL_TARGET_LABELS = { enemy: '敵1体', enemies: '敵全体', ally: '味方1人', allies: '味方全員', self: '自分' };
+
+// スキルの効き目を短く（例：威力×1.48・気絶34%）
+function skillEffectSummary(sk) {
+  const parts = [`${SKILL_EFFECT_LABELS[sk.effect] || sk.effect}・${SKILL_TARGET_LABELS[sk.target] || ''}`];
+  if (isOffensiveSkill(sk)) parts.push(`威力×${skillPower(sk).toFixed(2)}`);
+  if (sk.effect === 'damage_stun') parts.push(`気絶${Math.round(skillChance(sk))}%`);
+  if (sk.effect === 'heal') parts.push(`最大HPの${Math.round(skillAmount(sk))}%`);
+  if (/^(buff|debuff)_/.test(sk.effect)) parts.push(`${Math.round(skillAmount(sk))}%・${sk.turns || 3}回`);
+  if (sk.effect === 'taunt') parts.push(`${sk.turns || 3}回`);
+  return parts.join('／');
+}
+
+function buildBuffDialogue(unit, target, skill, lastUsedMap) {
+  if (skill.effect === 'heal') return buildAllySupportDialogue(unit, target, skill, lastUsedMap);
+  const fp = unit.firstPerson || '私';
+  if (skill.effect === 'taunt') {
+    return pickUniqueLine(
+      [`こっちだ！ ${fp}が相手になってやる！`, '仲間には指一本触れさせない！ さあ来い！', 'その牙、全部この盾で受け止める！', `よそ見をするな、${fp}を見ろ！`],
+      lastUsedMap,
+      `${unit.id}_taunt`
+    );
+  }
+  if (skill.target === 'allies') {
+    return pickUniqueLine(
+      ['みんな、力を合わせよう！', `${fp}の力を分けるよ、受け取って！`, '流れはこっちだ、一気に行こう！', '息を合わせて！ 押し返すよ！'],
+      lastUsedMap,
+      `${unit.id}_buff_all`
+    );
+  }
+  if (target && target.id === unit.id) {
+    return pickUniqueLine(['構えを整える……まだまだ！', `${fp}は崩れない！`, '集中しろ……ここが踏ん張りどころだ！'], lastUsedMap, `${unit.id}_buff_self`);
+  }
+  const t = target ? target.name : '';
+  return pickUniqueLine(
+    [`${t}、背中は任せて！`, `受け取って、${t}！`, `${t}、今のうちに！`, `${t}に力を！ 頼んだよ！`],
+    lastUsedMap,
+    `${unit.id}_buff_one`
+  );
+}
+
+function buildDebuffDialogue(unit, target, skill, lastUsedMap) {
+  return pickUniqueLine(
+    ['動きを封じる！ 今だよ！', 'そこだ……足を止めてもらう！', '隙を作った、畳み掛けて！', 'これで思うようには動けないはず！', '弱らせた！ 一気に攻めよう！'],
+    lastUsedMap,
+    `${unit.id}_debuff`
+  );
+}
+
+function buildChargeDialogue(unit, skill, lastUsedMap) {
+  const fp = unit.firstPerson || '私';
+  return pickUniqueLine(
+    ['少しだけ時間を稼いで……次で決める！', `${fp}の全力、今溜めているところだ！`, '呼吸を整えろ……一撃に全てを込める！', '力が満ちていく……もう少しだ！'],
+    lastUsedMap,
+    `${unit.id}_charge`
+  );
+}
+
+const BATTLE_ENV = {
+  formation: FORMATION_META,
+  voice: {
+    attack: buildAllyAttackDialogue,
+    support: buildBuffDialogue,
+    debuff: buildDebuffDialogue,
+    charge: buildChargeDialogue,
+    evade: buildAllyEvadeDialogue,
+    hit: buildAllyHitDialogue,
+    comment: buildCompanionCommentDialogue,
+    enemy: buildEnemyDialogue,
+  },
+};
+
+// 敵1体を戦闘用に作る（強さの式は従来の戦闘と同じ。1ターン複数回の行動は「速さ」に置き換え）
+function buildEnemyUnit(spec, isBoss, partySize) {
+  const eLv = spec.level || 1;
+  const tight = Boolean(spec.isTightDifficulty);
+  const difficulty = DIFFICULTY_META[spec.difficulty] ? spec.difficulty : 'normal';
+  const arch = ENEMY_ARCHETYPE_META[spec.archetype] || ENEMY_ARCHETYPE_META.balanced;
+  const maxHp = Math.round(
+    (ENEMY_HP_BASE + eLv * ENEMY_HP_GROWTH) *
+      (1 + ENEMY_HP_PARTY_SCALE * (partySize - 1)) *
+      (isBoss ? 1.45 : 1) *
+      (tight ? 1.24 : 1)
+  );
+  const attr = buildEnemyAttributes(eLv, spec.archetype);
+  const pMult = (isBoss ? 1.22 : 1) * (tight ? 1.15 : 1) * (DIFFICULTY_POWER_MULT[difficulty] || 1);
+  const dMult = tight ? 1.12 : 1;
+  return {
+    id: spec.id || 'e1',
+    name: spec.name,
+    level: eLv,
+    archetype: spec.archetype || 'balanced',
+    isBoss,
+    attr,
+    hp: maxHp,
+    maxHp,
+    sp: 0,
+    maxSp: 0,
+    mp: 0,
+    maxMp: 0,
+    atk: Math.round(attr.str * ENEMY_POWER_FACTOR * pMult),
+    mag: Math.round(attr.int * ENEMY_POWER_FACTOR * pMult),
+    physDef: Math.round(attr.vit * ENEMY_DEF_FACTOR * dMult),
+    magDef: Math.round(attr.mnd * ENEMY_DEF_FACTOR * dMult),
+    magicRate: arch.magicRate,
+    aoeRate: ENEMY_AOE_RATE[difficulty] + (isBoss ? ENEMY_AOE_BOSS_BONUS : 0),
+    speedMult: Math.max(1, ENEMY_ACTIONS[difficulty][isBoss ? 1 : 0] - (partySize <= 2 ? 1 : 0)),
+  };
+}
+
+// 敵の仮アイコン（タイプ別）。画像が用意されたら差し替える
+const ENEMY_ICONS = { balanced: '👹', brute: '🐗', agile: '🐺', caster: '👻' };
+
+function EnemyFace({ unit, size = 'md' }) {
+  const box = size === 'lg' ? 'w-24 h-24 text-6xl' : size === 'sm' ? 'w-9 h-[51px] text-2xl' : 'w-12 h-[68px] text-3xl';
+  return (
+    <div
+      role="img"
+      aria-label={unit.name}
+      className={`${box} shrink-0 rounded-md flex items-center justify-center border-2 ${
+        unit.isBoss ? 'border-red-500 bg-gradient-to-b from-red-950 to-stone-950' : 'border-red-800 bg-gradient-to-b from-stone-800 to-stone-950'
+      }`}
+    >
+      <span aria-hidden="true">{ENEMY_ICONS[unit.archetype] || ENEMY_ICONS.balanced}</span>
+    </div>
+  );
+}
+
+// 行動順の欄の小さな顔（画面幅に合わせて縮む）
+function TimelineFace({ unit }) {
+  if (unit.side === 'enemy') {
+    return (
+      <div
+        className={`w-full h-full flex items-center justify-center border-2 rounded-[4px] text-xl ${
+          unit.isBoss ? 'border-red-500 bg-red-950' : 'border-red-800 bg-stone-900'
+        }`}
+      >
+        {ENEMY_ICONS[unit.archetype] || ENEMY_ICONS.balanced}
+      </div>
+    );
+  }
+  if (unit.portrait) {
+    return (
+      <img
+        src={`portraits/${unit.portrait.split('/').map(encodeURIComponent).join('/')}`}
+        alt={unit.name}
+        className="w-full h-full object-cover bg-stone-800"
+      />
+    );
+  }
+  return (
+    <div className="w-full h-full flex items-center justify-center border-2 border-[#8a6f45] bg-[#3a3128] text-[#f1e3c6] text-sm font-extrabold">
+      {nameInitial(unit.name)}
+    </div>
+  );
+}
+
+function UnitFace({ unit, size = 'md' }) {
+  if (!unit) return null;
+  if (unit.side === 'enemy') return <EnemyFace unit={unit} size={size} />;
+  return <Portrait src={unit.portrait} name={unit.name} size={size} />;
+}
+
+// HPバーの横に出す状態（強化・弱体・防御中・気絶・溜め・挑発）
+function UnitStatusBadges({ unit }) {
+  const badges = [];
+  for (const e of unit.effects || []) {
+    badges.push({
+      key: `${e.type}${e.sign}`,
+      text: `${EFFECT_LABELS[e.type].charAt(0)}${e.sign > 0 ? '↑' : '↓'}${e.turns}`,
+      cls: e.sign > 0 ? 'bg-sky-900 text-sky-100 border-sky-500/60' : 'bg-purple-950 text-purple-100 border-purple-500/60',
+    });
+  }
+  if (unit.defending) badges.push({ key: 'def', text: '防御', cls: 'bg-slate-700 text-slate-100 border-slate-400/60' });
+  if (unit.taunt > 0) badges.push({ key: 'taunt', text: `挑${unit.taunt}`, cls: 'bg-orange-900 text-orange-100 border-orange-500/60' });
+  if (unit.charge) badges.push({ key: 'charge', text: '溜め', cls: 'bg-amber-800 text-amber-50 border-amber-400/70' });
+  if (unit.stunned) badges.push({ key: 'stun', text: '気絶', cls: 'bg-yellow-700 text-yellow-50 border-yellow-300/70' });
+  if (!badges.length) return <div className="h-[14px]" />;
+  return (
+    <div className="flex flex-wrap justify-center gap-0.5 min-h-[14px]">
+      {badges.map((b) => (
+        <span key={b.key} className={`px-1 rounded-sm border text-[9px] leading-[12px] font-bold ${b.cls}`}>
+          {b.text}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function MiniBar({ value, max, color }) {
+  const pct = max > 0 ? Math.max(0, Math.min(100, (value / max) * 100)) : 0;
+  return (
+    <div className="h-1.5 w-full bg-black/60 rounded-full overflow-hidden border border-black/40">
+      <div className={`h-full ${color} transition-all duration-300`} style={{ width: `${pct}%` }} />
+    </div>
+  );
+}
+
+function BattleUnit({ unit, hp, highlight, acting, selectable, onSelect, popup, big }) {
+  const down = hp <= 0;
+  const hpColor = hp / unit.maxHp > 0.5 ? 'bg-emerald-500' : hp / unit.maxHp > 0.25 ? 'bg-amber-400' : 'bg-red-500';
+  return (
+    <button
+      type="button"
+      disabled={!selectable}
+      onClick={selectable ? onSelect : undefined}
+      className={`relative flex flex-col items-center gap-0.5 ${big ? 'w-28' : 'w-[68px]'} ${down ? 'opacity-40 grayscale' : ''} ${
+        selectable ? 'animate-pulse' : ''
+      }`}
+    >
+      <div
+        className={`rounded-md transition-transform ${acting ? 'scale-110' : ''} ${
+          highlight ? 'ring-2 ring-amber-300 ring-offset-2 ring-offset-[#0f0d0a]' : selectable ? 'ring-2 ring-emerald-400' : ''
+        }`}
+      >
+        <UnitFace unit={unit} size={big ? 'lg' : 'md'} />
+      </div>
+      <div className={`w-full text-center truncate font-bold ${big ? 'text-[11px]' : 'text-[10px]'} text-slate-200`}>{unit.name}</div>
+      <MiniBar value={hp} max={unit.maxHp} color={unit.side === 'enemy' ? 'bg-red-500' : hpColor} />
+      {unit.side === 'ally' && (
+        <div className="text-[9px] leading-none text-slate-300 tabular-nums">
+          {Math.max(0, hp)}/{unit.maxHp}
+        </div>
+      )}
+      <UnitStatusBadges unit={unit} />
+      {popup && (
+        <span
+          key={popup.id}
+          className={`cg-pop pointer-events-none absolute left-1/2 top-[18%] -translate-x-1/2 font-black whitespace-nowrap ${
+            popup.kind === 'heal' ? 'text-emerald-300' : popup.kind === 'miss' ? 'text-slate-200' : 'text-red-500'
+          } ${popup.crit ? 'text-4xl' : 'text-3xl'}`}
+          style={{ textShadow: '0 2px 0 #000, 0 0 6px rgba(0,0,0,0.9)' }}
+        >
+          {popup.kind === 'miss' ? 'MISS' : popup.amount}
+        </span>
+      )}
+    </button>
+  );
+}
+
+const BATTLE_OUTCOME_TEXT = {
+  victory: { title: '勝利！', cls: 'text-amber-300' },
+  retreat: { title: '撤退……', cls: 'text-slate-200' },
+  defeat: { title: '全滅……', cls: 'text-red-400' },
+};
+
+const BATTLE_POP_CSS = `@keyframes cg-pop{0%{transform:translate(-50%,8px) scale(.6);opacity:0}15%{transform:translate(-50%,-6px) scale(1.2);opacity:1}70%{opacity:1}100%{transform:translate(-50%,-26px) scale(1);opacity:0}}.cg-pop{animation:cg-pop 1s ease-out forwards}`;
+
+const cloneBattle = (b) => JSON.parse(JSON.stringify(b));
+
+// 戦闘画面。initial：createBattle で作った状態（途中から再開するときは保存した状態）
+// onUpdate(state, events)：1手ごとに呼ぶ（保存用）。onFinish(state)：「戦闘を終える」
+function BattleScreen({ initial, initialEvents = [], title, onUpdate, onFinish, env = BATTLE_ENV, extraHeader = null }) {
+  const [battle, setBattle] = useState(initial);
+  const [queue, setQueue] = useState(initialEvents);
+  const [mode, setMode] = useState(null); // null | 'skills' | { skill }（対象選び）
+
+  const commit = (next, events) => {
+    setBattle(next);
+    setQueue(events);
+    if (onUpdate) onUpdate(next, events);
+  };
+
+  useEffect(() => {
+    if (!battle.actorId && !battle.outcome) {
+      const next = cloneBattle(battle);
+      commit(next, startBattle(next, env));
+    }
+  }, []);
+
+  const cur = queue[0] || null;
+  const hpOf = (u) => (cur && cur.hp && cur.hp[u.id] !== undefined ? cur.hp[u.id] : u.hp);
+  const lastShown = queue.length <= 1;
+  const waitingInput = lastShown && needsInput(battle);
+  const finished = lastShown && Boolean(battle.outcome);
+  const actor = battle.actorId ? unitById(battle, battle.actorId) : null;
+
+  const advance = () => {
+    if (mode) return;
+    if (queue.length > 1) {
+      setQueue((q) => q.slice(1));
+      return;
+    }
+    if (battle.outcome || needsInput(battle)) return;
+    const next = cloneBattle(battle);
+    commit(next, battleStep(next, env));
+  };
+
+  const runCommand = (cmd) => {
+    setMode(null);
+    const next = cloneBattle(battle);
+    commit(next, battleStep(next, env, cmd));
+  };
+
+  const toggleAuto = () => {
+    const next = cloneBattle(battle);
+    setAuto(next, !next.auto);
+    setMode(null);
+    setBattle(next);
+    if (onUpdate) onUpdate(next, queue);
+  };
+
+  const chooseSkill = (sk) => {
+    if (sk.target === 'ally') setMode({ skill: sk });
+    else runCommand({ type: 'skill', skillId: sk.id, targetId: sk.target === 'self' ? actor.id : undefined });
+  };
+
+  const order = forecastOrder(battle, 9);
+  const foes = battle.units.filter((u) => u.side === 'enemy');
+  const team = battle.units.filter((u) => u.side === 'ally');
+  const columns = ['front', 'middle', 'back'].map((f) => team.filter((u) => (u.formation || 'middle') === f)).filter((c) => c.length);
+  const popupFor = (u) =>
+    cur && cur.targetId === u.id && (cur.kind === 'damage' || cur.kind === 'heal' || cur.kind === 'miss')
+      ? { id: cur.id, kind: cur.kind, amount: cur.amount, crit: cur.crit }
+      : null;
+  const targeting = mode && mode.skill;
+
+  // セリフ欄の顔：話している人／行動した人／効果を受けた人
+  const faceUnit = cur
+    ? unitById(battle, cur.speaker) || unitById(battle, cur.actorId) || unitById(battle, cur.targetId) || null
+    : null;
+  const speakerName = cur && cur.kind === 'speech' ? cur.speakerName : null;
+  const cmds = waitingInput && actor ? commandsFor(battle, actor.id) : null;
+
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex flex-col bg-[#0f0d0a] text-slate-100 select-none"
+      style={{ paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)' }}
+    >
+      <style>{BATTLE_POP_CSS}</style>
+      {/* 見出しとオート */}
+      <div className="flex items-center gap-2 px-3 pt-2">
+        <div className="flex-1 min-w-0 text-[11px] font-bold text-amber-200/90 truncate">{title}</div>
+        {extraHeader}
+        <button
+          type="button"
+          onClick={toggleAuto}
+          disabled={Boolean(battle.outcome)}
+          className={`px-3 py-1 rounded-full text-[11px] font-extrabold border ${
+            battle.auto ? 'bg-amber-500 text-black border-amber-300' : 'bg-slate-800 text-slate-200 border-slate-600'
+          }`}
+        >
+          オート {battle.auto ? 'ON' : 'OFF'}
+        </button>
+      </div>
+
+      {/* 行動順（9人先まで） */}
+      <div className="px-2 pt-2">
+        <div className="text-[9px] text-slate-400 mb-0.5 pl-1">行動順 ▶</div>
+        <div className="flex gap-1 justify-center">
+          {order.map((id, i) => {
+            const u = unitById(battle, id);
+            return (
+              <div
+                key={`${id}_${i}`}
+                className={`flex-1 max-w-[36px] aspect-[96/136] rounded-[4px] overflow-hidden ${i === 0 ? 'ring-2 ring-amber-300' : ''}`}
+              >
+                <TimelineFace unit={u} />
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 戦場：左に敵、右に味方（中央寄りから前列・中列・後列） */}
+      <div className="relative flex-1 min-h-0 overflow-hidden flex items-center justify-between px-3 mx-2" onClick={advance}>
+        <div className="flex flex-col items-center gap-2">
+          {foes.map((u) => (
+            <BattleUnit
+              key={u.id}
+              unit={u}
+              hp={hpOf(u)}
+              big
+              highlight={!cur && battle.actorId === u.id}
+              acting={cur && cur.actorId === u.id}
+              popup={popupFor(u)}
+            />
+          ))}
+        </div>
+        <div className="flex gap-1.5 items-center">
+          {columns.map((col, ci) => (
+            <div key={ci} className="flex flex-col gap-1.5">
+              {col.map((u) => (
+                <BattleUnit
+                  key={u.id}
+                  unit={u}
+                  hp={hpOf(u)}
+                  highlight={waitingInput && battle.actorId === u.id}
+                  acting={cur && cur.actorId === u.id}
+                  popup={popupFor(u)}
+                  selectable={Boolean(targeting) && hpOf(u) > 0}
+                  onSelect={() => runCommand({ type: 'skill', skillId: targeting.id, targetId: u.id })}
+                />
+              ))}
+            </div>
+          ))}
+        </div>
+
+        {/* 対象選び */}
+        {targeting && (
+          <div onClick={(e) => e.stopPropagation()} className="absolute top-1 inset-x-0 z-10 flex items-center gap-2 rounded-lg bg-emerald-950/95 border border-emerald-600/60 px-3 py-2 text-[12px]">
+            <span className="flex-1">《{targeting.name}》を使う相手をタップしてください</span>
+            <button type="button" onClick={() => setMode('skills')} className="px-2 py-1 rounded bg-slate-800 border border-slate-600 text-[11px]">
+              戻る
+            </button>
+          </div>
+        )}
+
+        {/* スキルを選ぶ窓 */}
+        {mode === 'skills' && cmds && (
+          <div onClick={(e) => e.stopPropagation()} className="absolute inset-x-0 bottom-1 top-1 z-10 overflow-y-auto rounded-xl bg-slate-950/95 border border-amber-700/50 p-2 space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] text-amber-200 font-bold px-1">
+              <span>スキル</span>
+              <button type="button" onClick={() => setMode(null)} className="px-2 py-0.5 rounded bg-slate-800 border border-slate-600 text-slate-200">
+                閉じる
+              </button>
+            </div>
+            {cmds.skills.length === 0 && <div className="text-[11px] text-slate-400 px-1">使えるスキルがありません</div>}
+            {cmds.skills.map(({ skill, ok, reason, cost }) => (
+              <button
+                key={skill.id}
+                type="button"
+                disabled={!ok}
+                onClick={() => chooseSkill(skill)}
+                className={`w-full text-left rounded-lg border px-2.5 py-1.5 ${
+                  ok ? 'bg-slate-900 border-slate-600 active:bg-slate-800' : 'bg-slate-900/40 border-slate-800 opacity-50'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <span className="font-extrabold text-[13px] flex-1">
+                    {skill.name}
+                    <span className="ml-1 text-[10px] text-slate-400">Lv{skill.level || 1}</span>
+                  </span>
+                  <span className={`text-[11px] font-bold ${skill.resource === 'mp' ? 'text-sky-300' : 'text-amber-300'}`}>
+                    {skill.resource === 'mp' ? 'MP' : 'SP'} {cost}
+                  </span>
+                </div>
+                <div className="text-[10px] text-emerald-200/90">{skillEffectSummary(skill)}</div>
+                <div className="text-[10px] text-slate-400 leading-snug">{ok ? skill.desc : reason}</div>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {finished && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/55">
+            <div className={`text-4xl font-black ${BATTLE_OUTCOME_TEXT[battle.outcome].cls}`}>{BATTLE_OUTCOME_TEXT[battle.outcome].title}</div>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (onFinish) onFinish(battle);
+              }}
+              className="px-5 py-2 rounded-xl bg-amber-500 text-black font-extrabold"
+            >
+              戦闘を終える
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* コマンド欄：味方の番だけ */}
+      {cmds && !targeting && (
+        <div className="mx-2 mb-1 flex items-stretch gap-2 rounded-xl bg-slate-900/95 border border-amber-700/50 p-2">
+          <UnitFace unit={actor} size="md" />
+          <div className="flex-1 min-w-0 flex flex-col justify-center gap-1 text-[10px] tabular-nums">
+            <div className="font-extrabold text-[12px] truncate">{actor.name}</div>
+            {[
+              ['HP', actor.hp, actor.maxHp, 'bg-emerald-500'],
+              ['SP', actor.sp, actor.maxSp, 'bg-amber-400'],
+              ['MP', actor.mp, actor.maxMp, 'bg-sky-400'],
+            ].map(([label, v, max, color]) => (
+              <div key={label} className="flex items-center gap-1">
+                <span className="w-4 text-slate-400">{label}</span>
+                <div className="flex-1">
+                  <MiniBar value={v} max={max} color={color} />
+                </div>
+                <span className="w-12 text-right">
+                  {v}/{max}
+                </span>
+              </div>
+            ))}
+          </div>
+          <div className="grid grid-cols-2 gap-1.5 w-[150px] shrink-0">
+            {[
+              {
+                label: '攻撃',
+                sub: cmds.attack.exhausted ? '威力半減' : `${cmds.attack.resource.toUpperCase()} ${cmds.attack.cost}`,
+                onClick: () => runCommand({ type: 'attack' }),
+                cls: 'bg-red-900/80 border-red-500/60',
+              },
+              { label: 'スキル', sub: `${cmds.skills.filter((x) => x.ok).length}種`, onClick: () => setMode('skills'), cls: 'bg-indigo-900/80 border-indigo-400/60' },
+              { label: '防御', sub: 'SP/MP回復', onClick: () => runCommand({ type: 'defend' }), cls: 'bg-slate-700/90 border-slate-400/60' },
+              {
+                label: '逃走',
+                sub: `成功率${Math.round(cmds.fleeChance * 100)}%`,
+                onClick: () => runCommand({ type: 'flee' }),
+                cls: 'bg-stone-800/90 border-stone-500/60',
+              },
+            ].map((b) => (
+              <button
+                key={b.label}
+                type="button"
+                onClick={b.onClick}
+                className={`rounded-lg border px-1 py-1.5 flex flex-col items-center justify-center active:scale-95 ${b.cls}`}
+              >
+                <span className="text-[13px] font-extrabold leading-tight">{b.label}</span>
+                <span className="text-[9px] text-slate-300 leading-tight">{b.sub}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* セリフ欄：タップで進む */}
+      <button
+        type="button"
+        onClick={advance}
+        className="mx-2 mb-2 flex items-center gap-2 rounded-xl bg-[#1a1510] border-2 border-amber-800/60 px-2 py-2 min-h-[72px] text-left"
+      >
+        {faceUnit ? (
+          <UnitFace unit={faceUnit} size="sm" />
+        ) : (
+          <Portrait src={null} name={speakerName || '語'} size="sm" />
+        )}
+        <div className="flex-1 min-w-0">
+          {speakerName && <div className="text-[10px] font-extrabold text-amber-300 leading-tight">{speakerName}</div>}
+          <div
+            className={`text-[13px] leading-snug ${cur && cur.kind === 'speech' ? 'text-slate-50' : 'text-slate-200'} ${
+              cur && (cur.kind === 'damage' || cur.final) ? 'font-bold' : ''
+            }`}
+            style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}
+          >
+            {cur ? cur.kind === 'speech' ? `「${cur.text}」` : cur.text : waitingInput && actor ? `${actor.name}の番です。行動を選んでください。` : ''}
+          </div>
+        </div>
+        {!waitingInput && !finished && !mode && <span className="text-amber-300 text-xs animate-bounce">▼</span>}
+      </button>
+    </div>
+  );
+}
+
+// 【試作】仮のデータで戦闘画面を試す（URLに ?demo=battle を付けて開く）
+function demoBattleState() {
+  const at = (o) => ({ str: 18, vit: 16, agi: 17, int: 12, mnd: 12, luk: 13, ...o });
+  const ally = (o) => ({ passives: { crit: 0, heal: 0, duration: 0 }, stance: 'balanced', ...o });
+  return createBattle({
+    allies: [
+      ally({
+        id: 'player',
+        name: 'アレン',
+        isPlayer: true,
+        gender: 'male',
+        firstPerson: '俺',
+        combatRole: 'striker',
+        formation: 'front',
+        weaponType: 'physical',
+        trust: 1000,
+        portrait: portraitFiles('male_ore')[0] || null,
+        attr: at({ str: 22, agi: 19 }),
+        hp: 150,
+        maxHp: 150,
+        sp: 70,
+        maxSp: 70,
+        mp: 25,
+        maxMp: 25,
+        skills: [battleSkill('ST-A1', 2), battleSkill('ST-A2'), battleSkill('ST-B1', 2), battleSkill('ST-C1')],
+      }),
+      ally({
+        id: 'kyle',
+        name: 'カイル',
+        gender: 'male',
+        firstPerson: '俺',
+        combatRole: 'tank',
+        formation: 'front',
+        weaponType: 'physical',
+        trust: 600,
+        portrait: portraitFiles('npc_kyle')[0] || null,
+        attr: at({ vit: 24, agi: 13 }),
+        hp: 190,
+        maxHp: 190,
+        sp: 70,
+        maxSp: 70,
+        mp: 15,
+        maxMp: 15,
+        skills: [battleSkill('TA-A2'), battleSkill('TA-B1'), battleSkill('TA-B2'), battleSkill('TA-C1')],
+      }),
+      ally({
+        id: 'mina',
+        name: 'ミナ',
+        gender: 'female',
+        firstPerson: '私',
+        combatRole: 'healer',
+        formation: 'back',
+        weaponType: 'magic',
+        trust: 200,
+        portrait: portraitFiles('npc_mina')[0] || null,
+        attr: at({ str: 9, int: 19, mnd: 22, agi: 15 }),
+        hp: 110,
+        maxHp: 110,
+        sp: 20,
+        maxSp: 20,
+        mp: 80,
+        maxMp: 80,
+        skills: [battleSkill('HE-A1'), battleSkill('HE-A2'), battleSkill('HE-B2'), battleSkill('HE-C1')],
+      }),
+      ally({
+        id: 'sera',
+        name: 'セラ',
+        gender: 'female',
+        firstPerson: '私',
+        combatRole: 'caster',
+        formation: 'back',
+        weaponType: 'magic',
+        trust: 160,
+        portrait: portraitFiles('npc_sera')[0] || null,
+        attr: at({ str: 9, int: 20, mnd: 17, agi: 18 }),
+        hp: 105,
+        maxHp: 105,
+        sp: 20,
+        maxSp: 20,
+        mp: 80,
+        maxMp: 80,
+        skills: [battleSkill('EN-A1'), battleSkill('EN-B2'), battleSkill('EN-C1'), battleSkill('EN-C2')],
+      }),
+    ],
+    enemies: [buildEnemyUnit({ name: '大角ウサギの群れの主', level: 4, archetype: 'agile', difficulty: 'normal' }, true, 4)],
+    ctx: { formationLabels: { front: '前列', middle: '中列', back: '後列' } },
+  });
+}
+
+export function BattleDemo() {
+  const [round, setRound] = useState(0);
+  const [initial, setInitial] = useState(demoBattleState);
+  const restart = () => {
+    setInitial(demoBattleState());
+    setRound((r) => r + 1);
+  };
+  return (
+    <BattleScreen
+      key={round}
+      initial={initial}
+      title="【試作】群れの主との対決（仮のデータ）"
+      onFinish={restart}
+      extraHeader={
+        <button type="button" onClick={restart} className="px-2 py-1 rounded-full text-[10px] border border-slate-600 bg-slate-800">
+          最初から
+        </button>
+      }
+    />
+  );
+}
+
 export default function App() {
   const [saveData, setSaveData] = useState(() => loadFromAnyBackup());
   const [activeTab, setActiveTab] = useState('adventure');
