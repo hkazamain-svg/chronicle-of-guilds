@@ -560,7 +560,7 @@ const AI_TIMEOUT_MS = 90000; // 夜の物語など長文の上限
 const AI_LIST_TIMEOUT_MS = 20000; // モデル一覧の取得
 const AI_SHORT_TIMEOUT_MS = 30000; // 接続テスト・会話劇など短い生成
 // 画面に表示する版。ブラウザが古い版を表示していないか確認するために使う
-const APP_BUILD = '2026-12-10 #25';
+const APP_BUILD = '2026-12-10 #26';
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
@@ -5525,6 +5525,48 @@ export function BattleDemo() {
   );
 }
 
+// 新しい版のお知らせ：Safariが古い版を表示し続けることがあるため、開いたとき・画面に戻ったときに
+// サーバー上の index.html の版番号を確かめ、手元より新しければ読み込み直しを勧める
+function buildNumberOf(text) {
+  const m = String(text || '').match(/20\d\d-\d\d-\d\d #(\d+)/);
+  return m ? Number(m[1]) : 0;
+}
+
+function UpdateNotice() {
+  const [latest, setLatest] = useState(0);
+  useEffect(() => {
+    if (window.location.protocol === 'file:') return undefined;
+    const check = () =>
+      fetch(`./index.html?check=${Date.now()}`, { cache: 'no-store' })
+        .then((r) => (r.ok ? r.text() : ''))
+        .then((t) => setLatest(buildNumberOf(t)))
+        .catch(() => {});
+    check();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') check();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, []);
+  if (!latest || latest <= buildNumberOf(APP_BUILD)) return null;
+  const reload = () => {
+    const url = new URL(window.location.href);
+    url.searchParams.set('v', String(latest));
+    window.location.replace(url.toString());
+  };
+  return (
+    <div
+      className="fixed top-0 inset-x-0 z-[70] flex items-center gap-2 bg-amber-500 text-black px-3 py-2 text-[12px] font-bold shadow-lg"
+      style={{ paddingTop: 'calc(env(safe-area-inset-top) + 0.5rem)' }}
+    >
+      <span className="flex-1">新しい版（#{latest}）があります。今は #{buildNumberOf(APP_BUILD)} を表示しています。</span>
+      <button type="button" onClick={reload} className="px-3 py-1 rounded-lg bg-black text-amber-200 font-extrabold shrink-0">
+        読み込み直す
+      </button>
+    </div>
+  );
+}
+
 export default function App() {
   const [saveData, setSaveData] = useState(() => loadFromAnyBackup());
   // 前回の依頼の途中（あれば）：行程と戦闘を続きから再開する
@@ -7357,6 +7399,7 @@ ${combatsText}
   if (!saveData) {
     return (
       <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4 font-sans">
+        <UpdateNotice />
         <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-2xl space-y-4">
           <div className="flex items-start justify-between gap-2 border-b border-slate-800 pb-3">
             <div>
@@ -7721,6 +7764,7 @@ ${combatsText}
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col items-center font-sans pb-20">
+      <UpdateNotice />
       <div className="w-full max-w-md flex flex-col min-h-screen bg-slate-900/60 border-x border-slate-800/80 shadow-2xl">
         {/* ==================== 上部固定ステータスHUD ==================== */}
         <header className="sticky top-0 z-30 bg-slate-950/95 backdrop-blur border-b border-slate-800 px-2.5 py-2 space-y-1.5">
