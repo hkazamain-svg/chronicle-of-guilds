@@ -560,7 +560,7 @@ const AI_TIMEOUT_MS = 90000; // 夜の物語など長文の上限
 const AI_LIST_TIMEOUT_MS = 20000; // モデル一覧の取得
 const AI_SHORT_TIMEOUT_MS = 30000; // 接続テスト・会話劇など短い生成
 // 画面に表示する版。ブラウザが古い版を表示していないか確認するために使う
-const APP_BUILD = '2026-12-10 #26';
+const APP_BUILD = '2026-12-10 #27';
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
@@ -3860,10 +3860,7 @@ const ENEMY_AOE_RATE = { easy: 0.1, normal: 0.15, hard: 0.2, rankup: 0.25 };
 const ENEMY_AOE_BOSS_BONUS = 0.1;
 // 敵の素早さが行動順に効く度合い（0＝パーティと同じ速さ×行動回数、1＝敵の敏捷そのまま）
 const ENEMY_SPEED_AGI_WEIGHT = 0.3;
-// 2人以下のパーティには敵の速さ倍率をこれだけ下げる
-const SMALL_PARTY_ACTION_RELIEF = 0.5;
-// 敵HP（1人相手の値）と、仲間1人あたりの上乗せ割合（1.0＝人数に比例。戦闘の長さが人数で変わらないようにし、
-// パーティの強みは生存力（HPの合計・回復・かばう）で出す）
+// 敵HP（1人相手の値）と、仲間1人あたりの上乗せ割合。敵は常に推奨4人パーティ（STANDARD_PARTY_SIZE）として計算する
 const ENEMY_HP_BASE = 40;
 const ENEMY_HP_GROWTH = 27;
 const ENEMY_HP_PARTY_SCALE = 1.0;
@@ -4632,7 +4629,11 @@ const BATTLE_ENV = {
 };
 
 // 敵1体を戦闘用に作る（強さの式は従来の戦闘と同じ。1ターン複数回の行動は「速さ」に置き換え）
-function buildEnemyUnit(spec, isBoss, partySize) {
+// 敵の強さ・数はパーティの人数によらず、推奨4人パーティ基準（ユーザー決定：人数で難易度を変えない）
+const STANDARD_PARTY_SIZE = 4;
+
+function buildEnemyUnit(spec, isBoss) {
+  const partySize = STANDARD_PARTY_SIZE;
   const eLv = spec.level || 1;
   const tight = Boolean(spec.isTightDifficulty);
   const difficulty = DIFFICULTY_META[spec.difficulty] ? spec.difficulty : 'normal';
@@ -4665,7 +4666,7 @@ function buildEnemyUnit(spec, isBoss, partySize) {
     magDef: Math.round(attr.mnd * ENEMY_DEF_FACTOR * dMult),
     magicRate: arch.magicRate,
     aoeRate: ENEMY_AOE_RATE[difficulty] + (isBoss ? ENEMY_AOE_BOSS_BONUS : 0),
-    speedMult: Math.max(1, ENEMY_ACTIONS[difficulty][isBoss ? 1 : 0] - (partySize <= 2 ? SMALL_PARTY_ACTION_RELIEF : 0)),
+    speedMult: ENEMY_ACTIONS[difficulty][isBoss ? 1 : 0],
   };
 }
 
@@ -4774,9 +4775,9 @@ function pickEnemyPortrait(archetype, isBoss, index) {
   return list.length ? list[index % list.length] : null;
 }
 
-function buildEncounter(spec, isBoss, partySize) {
+function buildEncounter(spec, isBoss) {
   const difficulty = DIFFICULTY_META[spec.difficulty] ? spec.difficulty : 'normal';
-  const cap = partySize <= 1 ? 1 : partySize <= 2 ? 2 : 4; // ソロは1体、2人なら2体まで
+  const cap = 4;
   const scale = (u, hpMult, powMult, spdMult) => {
     u.maxHp = Math.max(1, Math.round(u.maxHp * hpMult));
     u.hp = u.maxHp;
@@ -4788,18 +4789,17 @@ function buildEncounter(spec, isBoss, partySize) {
   const list = [];
   if (isBoss) {
     const k = Math.min(cap - 1, randInt(ENCOUNTER_BOSS_MINIONS[difficulty]));
-    const boss = buildEnemyUnit({ ...spec, id: 'e1' }, true, partySize);
+    const boss = buildEnemyUnit({ ...spec, id: 'e1' }, true);
     boss.specials = BOSS_SPECIALS[boss.archetype] || BOSS_SPECIALS.balanced;
     boss.specialRate = BOSS_SPECIAL_RATE[difficulty];
     if (k > 0) scale(boss, BOSS_HP_SHARE, 1, BOSS_SPEED_SHARE);
     list.push(boss);
-    const base = buildEnemyUnit(spec, true, partySize); // 取り巻きの強さは従来のボスに対する割合で決める
+    const base = buildEnemyUnit(spec, true); // 取り巻きの強さは従来のボスに対する割合で決める
     for (let i = 0; i < k; i++) {
       const arch = OTHER_ARCHETYPES[Math.floor(Math.random() * OTHER_ARCHETYPES.length)];
       const m = buildEnemyUnit(
         { ...spec, id: `e${i + 2}`, archetype: arch, level: Math.max(1, (spec.level || 1) - 1), name: `${ENEMY_ARCHETYPE_META[arch].label}の取り巻き${ENEMY_TAGS[i]}` },
-        false,
-        partySize
+        false
       );
       m.maxHp = m.hp = Math.max(1, Math.round(base.maxHp * MINION_HP_RATIO));
       m.atk = Math.round(m.atk * MINION_POWER_MULT);
@@ -4812,7 +4812,7 @@ function buildEncounter(spec, isBoss, partySize) {
     const n = Math.min(cap, randInt(ENCOUNTER_STEP_COUNT[difficulty]));
     for (let i = 0; i < n; i++) {
       const arch = i === 0 ? spec.archetype : OTHER_ARCHETYPES[Math.floor(Math.random() * OTHER_ARCHETYPES.length)];
-      const u = buildEnemyUnit({ ...spec, id: `e${i + 1}`, archetype: arch, name: n > 1 ? `${spec.name}${ENEMY_TAGS[i]}` : spec.name }, false, partySize);
+      const u = buildEnemyUnit({ ...spec, id: `e${i + 1}`, archetype: arch, name: n > 1 ? `${spec.name}${ENEMY_TAGS[i]}` : spec.name }, false);
       if (n > 1) {
         scale(u, (1 + MULTI_HP_BONUS * (n - 1)) / n, MINION_POWER_MULT, (1 + MULTI_ACTION_BONUS * (n - 1)) / n);
         u.aoeRate = 0;
@@ -4834,7 +4834,7 @@ function createMissionBattle(saveData, enemySpec, isBoss) {
   const maxDaily = saveData.worldState?.maxMissionsPerDay || 3;
   const missionsLeft = Math.max(1, maxDaily - (saveData.worldState?.missionsToday || 0));
   // 敵の速さはパーティの平均敏捷を基準にする（従来の「1ターンに何回動くか」を保つ）。敵の敏捷の高さは少しだけ効かせる
-  const foes = buildEncounter(enemySpec, isBoss, allyList.length);
+  const foes = buildEncounter(enemySpec, isBoss);
   const avgAgi = allyList.reduce((t, a) => t + a.attr.agi, 0) / allyList.length;
   foes.forEach((enemy) => {
     enemy.speedMult *= Math.pow(avgAgi / Math.max(1, enemy.attr.agi), 1 - ENEMY_SPEED_AGI_WEIGHT);
@@ -5498,7 +5498,7 @@ function demoBattleState() {
         skills: [battleSkill('EN-A1'), battleSkill('EN-B2'), battleSkill('EN-C1'), battleSkill('EN-C2')],
       }),
     ],
-    enemies: buildEncounter({ name: '大角ウサギの群れの主', level: 3, archetype: 'agile', difficulty: 'hard' }, true, 4),
+    enemies: buildEncounter({ name: '大角ウサギの群れの主', level: 3, archetype: 'agile', difficulty: 'hard' }, true),
     ctx: { formationLabels: { front: '前列', middle: '中列', back: '後列' } },
   });
 }
