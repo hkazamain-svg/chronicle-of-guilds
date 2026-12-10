@@ -560,7 +560,7 @@ const AI_TIMEOUT_MS = 90000; // 夜の物語など長文の上限
 const AI_LIST_TIMEOUT_MS = 20000; // モデル一覧の取得
 const AI_SHORT_TIMEOUT_MS = 30000; // 接続テスト・会話劇など短い生成
 // 画面に表示する版。ブラウザが古い版を表示していないか確認するために使う
-const APP_BUILD = '2026-12-10 #27';
+const APP_BUILD = '2026-12-10 #28';
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
@@ -1571,6 +1571,8 @@ async function generateSceneDialogue(spec) {
 
 // 「会話が届くまで待つが、3秒たったら飛ばせる」ボタン
 const SCENE_SKIP_AFTER_MS = 3000;
+// 会話劇はボタンを押したときだけAIで作る（AIの利用を節約）。App が生成関数をここに入れる
+const sceneGenerateRef = { current: null };
 
 function SceneGatedButton({ scene, onClick, label, className }) {
   const loading = scene?.status === 'loading';
@@ -1646,6 +1648,25 @@ function SceneDialogue({ scene, portraitFor }) {
   }, [shown, status]);
 
   if (status === 'none') return null;
+
+  if (status === 'idle') {
+    const hasKey = Boolean(loadAiSettings().apiKey);
+    return (
+      <div className="flex items-center gap-2" data-scene-status="idle">
+        <button
+          type="button"
+          disabled={!hasKey}
+          onClick={() => sceneGenerateRef.current && sceneGenerateRef.current(scene.id)}
+          className="flex-1 px-3 py-2 rounded-xl border border-amber-500/50 bg-amber-950/40 text-[12px] font-extrabold text-amber-200 disabled:opacity-40"
+        >
+          💬 AIで会話を紡ぐ
+        </button>
+        <span className="text-[10px] text-slate-500 leading-snug w-28 shrink-0">
+          {hasKey ? '押さなければAIは使わずに進めます' : 'AI設定でAPIキーを入れると使えます'}
+        </span>
+      </div>
+    );
+  }
 
   if (status === 'failed') {
     return (
@@ -5629,27 +5650,36 @@ export default function App() {
   // 同じ依頼の中で直前の場面の会話を次の場面に渡し、話をつなげる
   const questSceneMemoRef = useRef([]);
 
+  // 場面を用意する（まだAIは使わない）。会話欄の「AIで会話を紡ぐ」を押したときに generateScene で作る
   const startScene = (spec) => {
     const id = `scene_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-    const memoTarget = questSceneMemoRef;
     setSceneMap((prev) => {
       // 古い場面は捨てて直近12件だけ保持
       const kept = Object.fromEntries(Object.entries(prev).slice(-11));
-      return { ...kept, [id]: { status: 'loading', startedAt: Date.now() } };
+      return { ...kept, [id]: { id, status: 'idle', spec } };
     });
+    return id;
+  };
+
+  const generateScene = (id) => {
+    const entry = sceneMap[id];
+    if (!entry || entry.status !== 'idle') return;
+    const spec = entry.spec;
+    const memoTarget = questSceneMemoRef;
+    setSceneMap((prev) => ({ ...prev, [id]: { id, status: 'loading', startedAt: Date.now() } }));
     generateSceneDialogue(spec)
       .then((scene) => {
         if (spec.kind !== 'complete') memoTarget.current = scene.lines.slice(-4);
-        setSceneMap((prev) => ({ ...prev, [id]: { status: 'ready', startedAt: prev[id]?.startedAt, ...scene } }));
+        setSceneMap((prev) => ({ ...prev, [id]: { id, status: 'ready', startedAt: prev[id]?.startedAt, ...scene } }));
       })
       .catch((err) => {
         setSceneMap((prev) => ({
           ...prev,
-          [id]: { status: 'failed', startedAt: prev[id]?.startedAt, message: err?.message || '' },
+          [id]: { id, status: 'failed', startedAt: prev[id]?.startedAt, message: err?.message || '' },
         }));
       });
-    return id;
   };
+  sceneGenerateRef.current = generateScene;
 
   // 今の章の空気を、すべてのAIへの指示に添える
   useEffect(() => {
