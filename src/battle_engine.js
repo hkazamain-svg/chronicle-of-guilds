@@ -48,6 +48,18 @@ const isAlive = (u) => u.hp > 0;
 const allies = (s) => s.units.filter((u) => u.side === 'ally');
 const enemies = (s) => s.units.filter((u) => u.side === 'enemy');
 export const unitById = (s, id) => s.units.find((u) => u.id === id);
+const aliveFoes = (s) => enemies(s).filter(isAlive);
+export function weakestFoe(s) {
+  return [...aliveFoes(s)].sort((a, b) => a.hp - b.hp)[0] || null;
+}
+function strongestFoe(s) {
+  return [...aliveFoes(s)].sort((a, b) => (b.isBoss ? 1 : 0) - (a.isBoss ? 1 : 0) || Math.max(b.atk, b.mag) - Math.max(a.atk, a.mag))[0] || null;
+}
+// 指定の敵が生きていればその敵、いなければHPが最も少ない敵
+function enemyTarget(s, targetId) {
+  const t = unitById(s, targetId);
+  return t && t.side === 'enemy' && isAlive(t) ? t : weakestFoe(s);
+}
 const formationOf = (env, u) => (env.formation && env.formation[u.formation]) || { hateWeight: 1, meleeMult: 1, rangedMult: 1, coverBonus: 0, comboBonus: 0, evadeBonus: 0 };
 
 // ---------------------------------------------------------------------------
@@ -329,8 +341,7 @@ function checkOutcome(s, out) {
 // ---------------------------------------------------------------------------
 // 味方の行動
 function runCommand(s, env, u, cmd, out) {
-  const foes = enemies(s).filter(isAlive);
-  const target = unitById(s, cmd.targetId) || foes[0];
+  const target = enemyTarget(s, cmd.targetId);
   if (cmd.type === 'defend') return doDefend(s, env, u, out);
   if (cmd.type === 'flee') return doFlee(s, env, u, out);
   if (cmd.type === 'skill') {
@@ -385,12 +396,23 @@ function reportHit(s, env, u, target, skill, dmg, crit, out, label, speak = true
   s.logs.push(`${u.name}の${label}！ ${crit ? '【会心】' : ''}${target.name}に ${dmg} ダメージ（残HP ${target.hp}/${target.maxHp}）`);
   if (crit || skill) s.keyMoments.push(`${u.name}の${crit ? '会心の' : ''}${label}（${dmg}ダメージ）`);
   if (onHit) onHit(); // 気絶・弱体など、当たった直後の効果（声援・連携追撃より先に出す）
+  if (!isAlive(target)) enemyDown(s, target, out);
   if (crit && isAlive(target) && rnd(env) < 0.5) {
     const others = allies(s).filter((a) => isAlive(a) && a.id !== u.id);
     const cheer = others.length ? pick(env, others) : s.ctx.escort;
     if (cheer && env.voice && env.voice.comment) say(s, env, out, cheer, env.voice.comment(cheer, u, 'ally_cheer', s.memo));
   }
   combo(s, env, u, target, out);
+}
+
+function enemyDown(s, t, out) {
+  t.effects = [];
+  t.stunned = false;
+  t.charge = null;
+  if (aliveFoes(s).length > 0) {
+    emit(s, out, { kind: 'status', targetId: t.id, down: true, text: `${t.name}を倒した！` });
+    s.logs.push(`${t.name}を倒した。`);
+  }
 }
 
 // 信頼の厚い仲間の攻撃に、主人公が息を合わせて追撃する
@@ -408,6 +430,7 @@ function combo(s, env, u, target, out) {
   say(s, env, out, player, `今だ、${u.name}！ 息を合わせて畳み掛けるぞっ！`);
   target.hp = Math.max(0, target.hp - dmg);
   emit(s, out, { kind: 'damage', targetId: target.id, amount: dmg, crit: false, text: `${target.name}に${dmg}の追撃ダメージ！` });
+  if (!isAlive(target)) enemyDown(s, target, out);
 }
 
 function doAttack(s, env, u, target, out) {
@@ -479,7 +502,7 @@ function doSkill(s, env, u, sk, targetId, out) {
 
   if (eff === 'damage' || eff === 'damage_stun' || eff.startsWith('damage_debuff_')) {
     const debuffType = eff.startsWith('damage_debuff_') ? eff.slice('damage_debuff_'.length) : null;
-    const targets = sk.target === 'enemies' ? foes : [unitById(s, targetId) && isAlive(unitById(s, targetId)) ? unitById(s, targetId) : foes[0]];
+    const targets = sk.target === 'enemies' ? foes : [enemyTarget(s, targetId)];
     targets.forEach((t, i) => {
       if (!isAlive(t)) return;
       const { dmg, crit } = hitEnemy(s, env, u, t, isMagic, T.skillStatFactor * skillPower(sk), 4);
@@ -500,7 +523,7 @@ function doSkill(s, env, u, sk, targetId, out) {
     return;
   }
   if (eff === 'charge') {
-    u.charge = { name: sk.name, mult: skillPower(sk), isMagic, skillId: sk.id };
+    u.charge = { name: sk.name, mult: skillPower(sk), isMagic, skillId: sk.id, targetId: enemyTarget(s, targetId)?.id || null };
     emit(s, out, { kind: 'status', targetId: u.id, text: `${u.name}は力を溜めている……（次の番に《${sk.name}》を放つ）` });
     say(s, env, out, u, env.voice && env.voice.charge ? env.voice.charge(u, sk, s.memo) : '');
     s.logs.push(`${u.name}は《${sk.name}》のために力を溜めた。`);
@@ -553,7 +576,7 @@ function doSkill(s, env, u, sk, targetId, out) {
   }
   if (eff.startsWith('debuff_')) {
     const type = eff.slice(7);
-    const targets = sk.target === 'enemies' ? foes : [unitById(s, targetId) && isAlive(unitById(s, targetId)) ? unitById(s, targetId) : foes[0]];
+    const targets = sk.target === 'enemies' ? foes : [enemyTarget(s, targetId)];
     const turns = durationOf(u, sk);
     say(s, env, out, u, env.voice && env.voice.debuff ? env.voice.debuff(u, targets[0], sk, s.memo) : '');
     for (const t of targets) {
@@ -590,7 +613,7 @@ function tryStun(s, env, u, t, sk, out) {
 function releaseCharge(s, env, u, out) {
   const c = u.charge;
   u.charge = null;
-  const t = enemies(s).filter(isAlive)[0];
+  const t = enemyTarget(s, c.targetId);
   emit(s, out, { kind: 'narration', actorId: u.id, text: `${u.name}の溜めた《${c.name}》が炸裂する！` });
   if (!t) return;
   const { dmg, crit } = hitEnemy(s, env, u, t, c.isMagic, T.skillStatFactor * c.mult, 4);
@@ -599,6 +622,51 @@ function releaseCharge(s, env, u, out) {
 
 // ---------------------------------------------------------------------------
 // 敵の行動
+// ボスの特殊技：{ name, kind: 'stun_hit'|'self_buff'|'party_debuff', power, chance, type, amount, turns }
+function pickEnemySpecial(s, env, e) {
+  if (!(e.specials || []).length || rnd(env) >= (e.specialRate || 0)) return null;
+  const team = allies(s).filter(isAlive);
+  const usable = e.specials.filter((sp) => {
+    if (sp.kind === 'self_buff') return !(e.effects || []).some((x) => x.type === sp.type && x.sign > 0);
+    if (sp.kind === 'party_debuff') return team.filter((u) => !(u.effects || []).some((x) => x.type === sp.type && x.sign < 0)).length >= Math.ceil(team.length / 2);
+    return true;
+  });
+  return usable.length ? pick(env, usable) : null;
+}
+
+function enemySpecial(s, env, e, sp, out, pickTarget, mitigation, atkBase) {
+  emit(s, out, { kind: 'narration', actorId: e.id, text: `${e.name}の《${sp.name}》！` });
+  s.keyMoments.push(`${e.name}の《${sp.name}》`);
+  const team = allies(s).filter(isAlive);
+  if (sp.kind === 'self_buff') {
+    addEffect(e, sp.type, 1, sp.amount, sp.turns, s);
+    emit(s, out, { kind: 'status', targetId: e.id, buff: sp.type, text: `${e.name}の${EFFECT_LABELS[sp.type]}が上がった！（+${sp.amount}%・${sp.turns}回）` });
+    return;
+  }
+  if (sp.kind === 'party_debuff') {
+    for (const u of team) {
+      addEffect(u, sp.type, -1, sp.amount, sp.turns, s);
+      emit(s, out, { kind: 'status', targetId: u.id, debuff: sp.type, text: `${u.name}の${EFFECT_LABELS[sp.type]}が下がった！（-${sp.amount}%・${sp.turns}回）` });
+    }
+    return;
+  }
+  // stun_hit：強打して気絶を狙う（回避はできない）
+  const target = pickTarget();
+  const dmg = Math.max(2, Math.round(atkBase * (sp.power || 1.2) * (0.9 + rnd(env) * 0.25) - mitigation(target)));
+  damageAlly(s, env, target, dmg, out);
+  if (!isAlive(target)) return;
+  if (target.stunGuard || target.stunned) {
+    emit(s, out, { kind: 'status', targetId: target.id, text: `${target.name}は踏みとどまった！` });
+    return;
+  }
+  const chance = (sp.chance || 25) + (e.attr.luk - target.attr.luk) * T.stunPerLuk;
+  if (rnd(env) * 100 < chance) {
+    target.stunned = true;
+    target.charge = null;
+    emit(s, out, { kind: 'status', targetId: target.id, stun: true, text: `${target.name}は気絶した！ 次の番は動けない！` });
+  }
+}
+
 function enemyAct(s, env, e, out) {
   const team = allies(s).filter(isAlive);
   if (!team.length) return;
@@ -611,6 +679,25 @@ function enemyAct(s, env, e, out) {
     const base = useMag ? u.attr.mnd * T.magMitigation : u.attr.vit * T.physMitigation;
     return base * effectMult(u, 'def') * (u.defending ? T.defendMult : 1);
   };
+
+  // 狙い：挑発中の味方がいればその人、いなければ隊列の狙われやすさで抽選
+  const pickTarget = () => {
+    const taunter = team.find((u) => u.taunt > 0);
+    if (taunter) return taunter;
+    const total = team.reduce((t, u) => t + formationOf(env, u).hateWeight, 0);
+    let roll = rnd(env) * total;
+    for (const u of team) {
+      roll -= formationOf(env, u).hateWeight;
+      if (roll <= 0) return u;
+    }
+    return team[0];
+  };
+
+  const special = pickEnemySpecial(s, env, e);
+  if (special) {
+    say(s, env, out, e, voice);
+    return enemySpecial(s, env, e, special, out, pickTarget, mitigation, atkBase);
+  }
 
   if (team.length > 1 && rnd(env) < (e.aoeRate || 0)) {
     emit(s, out, { kind: 'narration', actorId: e.id, text: `${e.name}の全体${useMag ? '魔導' : ''}攻撃！` });
@@ -628,20 +715,7 @@ function enemyAct(s, env, e, out) {
     return;
   }
 
-  // 狙い：挑発中の味方がいればその人、いなければ隊列の狙われやすさで抽選
-  let target = team.find((u) => u.taunt > 0);
-  if (!target) {
-    const total = team.reduce((t, u) => t + formationOf(env, u).hateWeight, 0);
-    let roll = rnd(env) * total;
-    target = team[0];
-    for (const u of team) {
-      roll -= formationOf(env, u).hateWeight;
-      if (roll <= 0) {
-        target = u;
-        break;
-      }
-    }
-  }
+  let target = pickTarget();
   emit(s, out, { kind: 'narration', actorId: e.id, text: `${e.name}の${useMag ? '魔導攻撃' : '攻撃'}！` });
   say(s, env, out, e, voice);
 
@@ -716,7 +790,7 @@ export function autoCommand(s, env, u) {
   const tactics = s.ctx.tactics || {};
   const team = allies(s).filter(isAlive);
   const foes = enemies(s).filter(isAlive);
-  const foe = foes[0];
+  const foe = weakestFoe(s); // 単体攻撃は弱った敵から倒して、敵の手数を減らす
   const style = u.stance === 'aggressive' || tactics.priority === 'aggressive' ? 'aggressive' : u.stance === 'conserve' || tactics.priority === 'conserve' ? 'conserve' : 'balanced';
   const isBossFight = foes.some((e) => e.isBoss);
   const reserveFrac = Math.min(0.9, RESERVE_PER_MISSION[style] * (s.ctx.laterMissions || 0)) * (isBossFight ? 0.85 : 1);
@@ -765,8 +839,11 @@ export function autoCommand(s, env, u) {
         }
       }
       if (sk.effect.startsWith('debuff_') && foe) {
+        // 弱体は手強い敵（ボス）から
         const type = sk.effect.slice(7);
-        if (!(foe.effects || []).some((e) => e.type === type && e.sign < 0)) return { type: 'skill', skillId: sk.id, targetId: foe.id };
+        const lackingFoes = foes.filter((f) => !(f.effects || []).some((e) => e.type === type && e.sign < 0));
+        const tgt = lackingFoes.includes(strongestFoe(s)) ? strongestFoe(s) : lackingFoes[0];
+        if (tgt && (sk.target === 'enemies' ? lackingFoes.length >= 2 : true)) return { type: 'skill', skillId: sk.id, targetId: tgt.id };
       }
     }
   }
@@ -774,11 +851,18 @@ export function autoCommand(s, env, u) {
   // 攻撃スキル（いちばん威力の高いもの。溜めは敵のHPが多いときだけ）
   const preferSkill = style === 'aggressive' ? 0.95 : 0.8;
   if (foe && rnd(env) < preferSkill) {
+    // 溜めは手強い敵のHPが多いとき、全体攻撃は敵が多いときほど値打ちが上がる
+    const big = strongestFoe(s);
+    const score = (sk) =>
+      skillPower(sk) * (sk.effect === 'charge' ? 0.55 : 1) * (sk.target === 'enemies' ? foes.length * 0.85 : 1);
     const offensive = skills
       .filter((sk) => isOffensiveSkill(sk))
-      .filter((sk) => sk.effect !== 'charge' || foe.hp / foe.maxHp > 0.35)
-      .sort((a, b) => skillPower(b) * (b.effect === 'charge' ? 0.55 : 1) - skillPower(a) * (a.effect === 'charge' ? 0.55 : 1));
-    if (offensive.length) return { type: 'skill', skillId: offensive[0].id, targetId: foe.id };
+      .filter((sk) => sk.effect !== 'charge' || (big && big.hp / big.maxHp > 0.35))
+      .sort((a, b) => score(b) - score(a));
+    if (offensive.length) {
+      const sk = offensive[0];
+      return { type: 'skill', skillId: sk.id, targetId: (sk.effect === 'charge' ? big : foe).id };
+    }
   }
 
   // 資源が尽きていれば防御して回復、そうでなければ通常攻撃
@@ -800,7 +884,11 @@ export function runToEnd(s, env, maxSteps = 2000) {
 // 今の戦闘の結果を、従来の戦闘結果（simulatePartyCombat の戻り値）と同じ形にする
 export function toCombatResult(s) {
   return {
-    enemyName: enemies(s).map((e) => e.name).join('・'),
+    enemyName: (() => {
+      const list = enemies(s);
+      const lead = list.find((e) => e.isBoss) || list[0];
+      return list.length > 1 ? `${lead.name}ら${list.length}体` : lead.name;
+    })(),
     outcome: s.outcome,
     logs: s.logs,
     chatEvents: [],

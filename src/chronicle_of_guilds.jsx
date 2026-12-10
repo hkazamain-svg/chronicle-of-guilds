@@ -560,7 +560,7 @@ const AI_TIMEOUT_MS = 90000; // 夜の物語など長文の上限
 const AI_LIST_TIMEOUT_MS = 20000; // モデル一覧の取得
 const AI_SHORT_TIMEOUT_MS = 30000; // 接続テスト・会話劇など短い生成
 // 画面に表示する版。ブラウザが古い版を表示していないか確認するために使う
-const APP_BUILD = '2026-12-09 #24';
+const APP_BUILD = '2026-12-10 #25';
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
@@ -3870,7 +3870,7 @@ const ENEMY_HP_PARTY_SCALE = 1.0;
 const ENEMY_DEF_FACTOR = 0.35;
 // 敵の能力値＝基礎＋Lv×伸び。推奨レベルの冒険者（装備込み）の伸びに合わせる
 const ENEMY_STAT_BASE = 7.5;
-const ENEMY_STAT_GROWTH = 2.75;
+const ENEMY_STAT_GROWTH = 2.82;
 
 // 依頼書に出す標的のタイプと弱点のヒント
 function EnemyHint({ mission }) {
@@ -4729,6 +4729,104 @@ function battleAllyFromMember(m) {
 }
 
 // enemySpec = { name, level, archetype, isTightDifficulty, difficulty, effects: ダイスの効果 }
+// ---------------------------------------------------------------------------
+// 敵の編成（第2段）：道中は手勢1〜3体、ボス戦はボス＋取り巻き0〜2体。
+// 強さは「従来の敵1体」を基準に、HPを分け合い、手数（速さ）を分け合う形で作る
+const ENCOUNTER_STEP_COUNT = { easy: [1, 2], normal: [2, 2], hard: [2, 3], rankup: [3, 3] }; // 道中の敵の数
+const ENCOUNTER_BOSS_MINIONS = { easy: [0, 1], normal: [1, 1], hard: [1, 2], rankup: [1, 2] }; // ボス戦の取り巻きの数
+const MULTI_HP_BONUS = 0.28; // 道中：1体増えるごとに合計HPを+28%
+const MULTI_ACTION_BONUS = 0.4; // 道中：1体増えるごとに合計の手数を+40%
+const MINION_POWER_MULT = 0.85; // 道中の手勢・取り巻きの攻撃力
+const BOSS_HP_SHARE = 0.9; // ボス戦：取り巻きがいるときのボスのHP（従来のボスに対して）
+const MINION_HP_RATIO = 0.3; // ボス戦：取り巻き1体のHP（従来のボスに対して）
+const BOSS_SPEED_SHARE = 0.8; // ボス戦：取り巻きがいるときのボスの速さ
+const MINION_SPEED_RATIO = 0.42; // ボス戦：取り巻き1体の速さ（従来のボスに対して）
+const ENEMY_TAGS = ['A', 'B', 'C', 'D'];
+
+// ボスの特殊技（タイプ別）。specialRate の確率で通常の攻撃の代わりに使う
+const BOSS_SPECIALS = {
+  brute: [
+    { name: '地鳴らしの一撃', kind: 'stun_hit', power: 1.3, chance: 25 },
+    { name: '怒りの咆哮', kind: 'self_buff', type: 'atk', amount: 30, turns: 3 },
+  ],
+  agile: [
+    { name: '足払い', kind: 'stun_hit', power: 1.1, chance: 25 },
+    { name: '威嚇の遠吠え', kind: 'party_debuff', type: 'atk', amount: 20, turns: 2 },
+  ],
+  caster: [
+    { name: '呪縛の光', kind: 'party_debuff', type: 'def', amount: 25, turns: 3 },
+    { name: '魔力の障壁', kind: 'self_buff', type: 'def', amount: 40, turns: 3 },
+  ],
+  balanced: [
+    { name: '強打', kind: 'stun_hit', power: 1.25, chance: 20 },
+    { name: '鬨の声', kind: 'self_buff', type: 'atk', amount: 25, turns: 3 },
+  ],
+};
+const BOSS_SPECIAL_RATE = { easy: 0.15, normal: 0.2, hard: 0.25, rankup: 0.3 };
+
+const randInt = ([lo, hi]) => lo + Math.floor(Math.random() * (hi - lo + 1));
+const OTHER_ARCHETYPES = ['agile', 'caster', 'brute', 'balanced'];
+
+// 敵の画像：portraits/boss_<タイプ> と portraits/enemy_<タイプ> から。なければ仮アイコン
+function pickEnemyPortrait(archetype, isBoss, index) {
+  const own = isBoss ? portraitFiles(`boss_${archetype}`) : [];
+  const list = own.length ? own : portraitFiles(`enemy_${archetype}`);
+  return list.length ? list[index % list.length] : null;
+}
+
+function buildEncounter(spec, isBoss, partySize) {
+  const difficulty = DIFFICULTY_META[spec.difficulty] ? spec.difficulty : 'normal';
+  const cap = partySize <= 1 ? 1 : partySize <= 2 ? 2 : 4; // ソロは1体、2人なら2体まで
+  const scale = (u, hpMult, powMult, spdMult) => {
+    u.maxHp = Math.max(1, Math.round(u.maxHp * hpMult));
+    u.hp = u.maxHp;
+    u.atk = Math.round(u.atk * powMult);
+    u.mag = Math.round(u.mag * powMult);
+    u.speedMult *= spdMult;
+    return u;
+  };
+  const list = [];
+  if (isBoss) {
+    const k = Math.min(cap - 1, randInt(ENCOUNTER_BOSS_MINIONS[difficulty]));
+    const boss = buildEnemyUnit({ ...spec, id: 'e1' }, true, partySize);
+    boss.specials = BOSS_SPECIALS[boss.archetype] || BOSS_SPECIALS.balanced;
+    boss.specialRate = BOSS_SPECIAL_RATE[difficulty];
+    if (k > 0) scale(boss, BOSS_HP_SHARE, 1, BOSS_SPEED_SHARE);
+    list.push(boss);
+    const base = buildEnemyUnit(spec, true, partySize); // 取り巻きの強さは従来のボスに対する割合で決める
+    for (let i = 0; i < k; i++) {
+      const arch = OTHER_ARCHETYPES[Math.floor(Math.random() * OTHER_ARCHETYPES.length)];
+      const m = buildEnemyUnit(
+        { ...spec, id: `e${i + 2}`, archetype: arch, level: Math.max(1, (spec.level || 1) - 1), name: `${ENEMY_ARCHETYPE_META[arch].label}の取り巻き${ENEMY_TAGS[i]}` },
+        false,
+        partySize
+      );
+      m.maxHp = m.hp = Math.max(1, Math.round(base.maxHp * MINION_HP_RATIO));
+      m.atk = Math.round(m.atk * MINION_POWER_MULT);
+      m.mag = Math.round(m.mag * MINION_POWER_MULT);
+      m.speedMult = base.speedMult * MINION_SPEED_RATIO;
+      m.aoeRate = 0;
+      list.push(m);
+    }
+  } else {
+    const n = Math.min(cap, randInt(ENCOUNTER_STEP_COUNT[difficulty]));
+    for (let i = 0; i < n; i++) {
+      const arch = i === 0 ? spec.archetype : OTHER_ARCHETYPES[Math.floor(Math.random() * OTHER_ARCHETYPES.length)];
+      const u = buildEnemyUnit({ ...spec, id: `e${i + 1}`, archetype: arch, name: n > 1 ? `${spec.name}${ENEMY_TAGS[i]}` : spec.name }, false, partySize);
+      if (n > 1) {
+        scale(u, (1 + MULTI_HP_BONUS * (n - 1)) / n, MINION_POWER_MULT, (1 + MULTI_ACTION_BONUS * (n - 1)) / n);
+        u.aoeRate = 0;
+      }
+      list.push(u);
+    }
+  }
+  list.forEach((u, i) => {
+    u.tag = list.length > 1 && !u.isBoss ? ENEMY_TAGS[u.isBoss ? 0 : list.filter((x) => !x.isBoss).indexOf(u)] : '';
+    u.portrait = pickEnemyPortrait(u.archetype, u.isBoss, i);
+  });
+  return list;
+}
+
 function createMissionBattle(saveData, enemySpec, isBoss) {
   const allyList = [battleAllyFromSave(saveData), ...(saveData.party || []).map(battleAllyFromMember)];
   const fxList = enemySpec.effects || [];
@@ -4736,12 +4834,14 @@ function createMissionBattle(saveData, enemySpec, isBoss) {
   const maxDaily = saveData.worldState?.maxMissionsPerDay || 3;
   const missionsLeft = Math.max(1, maxDaily - (saveData.worldState?.missionsToday || 0));
   // 敵の速さはパーティの平均敏捷を基準にする（従来の「1ターンに何回動くか」を保つ）。敵の敏捷の高さは少しだけ効かせる
-  const enemy = buildEnemyUnit({ ...enemySpec, id: 'e1' }, isBoss, allyList.length);
+  const foes = buildEncounter(enemySpec, isBoss, allyList.length);
   const avgAgi = allyList.reduce((t, a) => t + a.attr.agi, 0) / allyList.length;
-  enemy.speedMult *= Math.pow(avgAgi / Math.max(1, enemy.attr.agi), 1 - ENEMY_SPEED_AGI_WEIGHT);
+  foes.forEach((enemy) => {
+    enemy.speedMult *= Math.pow(avgAgi / Math.max(1, enemy.attr.agi), 1 - ENEMY_SPEED_AGI_WEIGHT);
+  });
   return createBattle({
     allies: allyList,
-    enemies: [enemy],
+    enemies: foes,
     fx: {
       firstStrike: has('firstStrike'),
       shaken: has('shaken'),
@@ -4806,17 +4906,37 @@ function persistQuestInProgress(save, activeQuest, battle) {
 const ENEMY_ICONS = { balanced: '👹', brute: '🐗', agile: '🐺', caster: '👻' };
 
 function EnemyFace({ unit, size = 'md' }) {
-  const box = size === 'lg' ? 'w-24 h-24 text-6xl' : size === 'sm' ? 'w-9 h-[51px] text-2xl' : 'w-12 h-[68px] text-3xl';
+  const box = size === 'lg' ? 'w-24 h-[136px] text-6xl' : size === 'sm' ? 'w-9 h-[51px] text-2xl' : 'w-12 h-[68px] text-3xl';
+  if (unit.portrait) {
+    return (
+      <div className={`${box} shrink-0 relative rounded-md overflow-hidden border-2 ${unit.isBoss ? 'border-red-500' : 'border-red-800'}`}>
+        <img
+          src={`portraits/${unit.portrait.split('/').map(encodeURIComponent).join('/')}`}
+          alt={unit.name}
+          className="w-full h-full object-cover bg-stone-900"
+        />
+        {unit.tag && <EnemyTagBadge tag={unit.tag} />}
+      </div>
+    );
+  }
   return (
     <div
       role="img"
       aria-label={unit.name}
-      className={`${box} shrink-0 rounded-md flex items-center justify-center border-2 ${
+      className={`${box} shrink-0 relative rounded-md flex items-center justify-center border-2 ${
         unit.isBoss ? 'border-red-500 bg-gradient-to-b from-red-950 to-stone-950' : 'border-red-800 bg-gradient-to-b from-stone-800 to-stone-950'
       }`}
     >
       <span aria-hidden="true">{ENEMY_ICONS[unit.archetype] || ENEMY_ICONS.balanced}</span>
+      {unit.tag && <EnemyTagBadge tag={unit.tag} />}
     </div>
+  );
+}
+
+// 同じような敵を見分ける A・B・C の札
+function EnemyTagBadge({ tag }) {
+  return (
+    <span className="absolute top-0 left-0 px-1 rounded-br bg-black/80 text-[10px] leading-[14px] font-black text-amber-200">{tag}</span>
   );
 }
 
@@ -4825,11 +4945,20 @@ function TimelineFace({ unit }) {
   if (unit.side === 'enemy') {
     return (
       <div
-        className={`w-full h-full flex items-center justify-center border-2 rounded-[4px] text-xl ${
+        className={`relative w-full h-full flex items-center justify-center border-2 rounded-[4px] text-xl overflow-hidden ${
           unit.isBoss ? 'border-red-500 bg-red-950' : 'border-red-800 bg-stone-900'
         }`}
       >
-        {ENEMY_ICONS[unit.archetype] || ENEMY_ICONS.balanced}
+        {unit.portrait ? (
+          <img
+            src={`portraits/${unit.portrait.split('/').map(encodeURIComponent).join('/')}`}
+            alt={unit.name}
+            className="w-full h-full object-cover"
+          />
+        ) : (
+          ENEMY_ICONS[unit.archetype] || ENEMY_ICONS.balanced
+        )}
+        {unit.tag && <EnemyTagBadge tag={unit.tag} />}
       </div>
     );
   }
@@ -4890,7 +5019,7 @@ function MiniBar({ value, max, color }) {
   );
 }
 
-function BattleUnit({ unit, hp, highlight, acting, selectable, onSelect, popup, big, small }) {
+function BattleUnit({ unit, hp, highlight, acting, selectable, onSelect, popup, big, small, multi }) {
   const down = hp <= 0;
   const hpColor = hp / unit.maxHp > 0.5 ? 'bg-emerald-500' : hp / unit.maxHp > 0.25 ? 'bg-amber-400' : 'bg-red-500';
   return (
@@ -4898,7 +5027,7 @@ function BattleUnit({ unit, hp, highlight, acting, selectable, onSelect, popup, 
       type="button"
       disabled={!selectable}
       onClick={selectable ? onSelect : undefined}
-      className={`relative flex flex-col items-center gap-0.5 ${big ? 'w-28' : unit.side === 'enemy' ? 'w-24' : small ? 'w-[58px]' : 'w-[68px]'} ${down ? 'opacity-40 grayscale' : ''} ${
+      className={`relative flex flex-col items-center gap-0.5 ${big ? 'w-28' : unit.side === 'enemy' && !multi ? 'w-24' : small ? 'w-[58px]' : 'w-[68px]'} ${down ? 'opacity-40 grayscale' : ''} ${
         selectable ? 'animate-pulse' : ''
       }`}
     >
@@ -4908,6 +5037,9 @@ function BattleUnit({ unit, hp, highlight, acting, selectable, onSelect, popup, 
         }`}
       >
         <UnitFace unit={unit} size={big ? 'lg' : small ? 'sm' : 'md'} />
+        {unit.side === 'enemy' && unit.isBoss && multi && (
+          <span className="absolute -top-1 right-0 px-1 rounded bg-red-700 text-[9px] font-black text-white leading-[13px]">ボス</span>
+        )}
       </div>
       <div
         className={`w-full text-center font-bold ${big ? 'text-[11px]' : 'text-[10px]'} text-slate-200 ${unit.side === 'enemy' ? 'leading-tight' : 'truncate'}`}
@@ -5023,8 +5155,16 @@ function BattleScreen({ initial, initialEvents = [], title, onUpdate, onFinish, 
     if (onUpdate) onUpdate(next, queue);
   };
 
+  // 敵が2体以上いるときは、攻撃・敵1体へのスキルの前に相手を選ぶ
+  const aliveFoeCount = battle.units.filter((u) => u.side === 'enemy' && u.hp > 0).length;
+  const attackOrPick = () => {
+    if (aliveFoeCount > 1) setMode({ side: 'enemy', cmd: { type: 'attack' }, label: '攻撃する相手' });
+    else runCommand({ type: 'attack' });
+  };
   const chooseSkill = (sk) => {
-    if (sk.target === 'ally') setMode({ skill: sk });
+    if (sk.target === 'ally') setMode({ side: 'ally', cmd: { type: 'skill', skillId: sk.id }, label: `《${sk.name}》を使う相手` });
+    else if (sk.target === 'enemy' && aliveFoeCount > 1)
+      setMode({ side: 'enemy', cmd: { type: 'skill', skillId: sk.id }, label: `《${sk.name}》を使う相手` });
     else runCommand({ type: 'skill', skillId: sk.id, targetId: sk.target === 'self' ? actor.id : undefined });
   };
 
@@ -5036,7 +5176,7 @@ function BattleScreen({ initial, initialEvents = [], title, onUpdate, onFinish, 
     cur && cur.targetId === u.id && (cur.kind === 'damage' || cur.kind === 'heal' || cur.kind === 'miss')
       ? { id: cur.id, kind: cur.kind, amount: cur.amount, crit: cur.crit }
       : null;
-  const targeting = mode && mode.skill;
+  const targeting = mode && mode.side ? mode : null;
 
   // セリフ欄の顔：話している人／行動した人／効果を受けた人
   const faceUnit = cur
@@ -5087,16 +5227,20 @@ function BattleScreen({ initial, initialEvents = [], title, onUpdate, onFinish, 
 
       {/* 戦場：左に敵、右に味方（中央寄りから前列・中列・後列） */}
       <div className="relative flex-1 min-h-0 overflow-hidden flex items-center justify-between px-3 mx-2" onClick={advance}>
-        <div className="flex flex-col items-center gap-2">
+        <div className={foes.length > 1 ? 'grid grid-cols-2 gap-x-1.5 gap-y-1 items-start' : 'flex flex-col items-center gap-2'}>
           {foes.map((u) => (
             <BattleUnit
               key={u.id}
               unit={u}
               hp={hpOf(u)}
-              big={!compact}
+              big={!compact && foes.length === 1}
+              multi={foes.length > 1}
+              small={foes.length > 2 && compact}
               highlight={!cur && battle.actorId === u.id}
               acting={cur && cur.actorId === u.id}
               popup={popupFor(u)}
+              selectable={targeting?.side === 'enemy' && hpOf(u) > 0}
+              onSelect={() => runCommand({ ...targeting.cmd, targetId: u.id })}
             />
           ))}
         </div>
@@ -5112,8 +5256,8 @@ function BattleScreen({ initial, initialEvents = [], title, onUpdate, onFinish, 
                   highlight={waitingInput && battle.actorId === u.id}
                   acting={cur && cur.actorId === u.id}
                   popup={popupFor(u)}
-                  selectable={Boolean(targeting) && hpOf(u) > 0}
-                  onSelect={() => runCommand({ type: 'skill', skillId: targeting.id, targetId: u.id })}
+                  selectable={targeting?.side === 'ally' && hpOf(u) > 0}
+                  onSelect={() => runCommand({ ...targeting.cmd, targetId: u.id })}
                 />
               ))}
             </div>
@@ -5123,8 +5267,12 @@ function BattleScreen({ initial, initialEvents = [], title, onUpdate, onFinish, 
         {/* 対象選び */}
         {targeting && (
           <div onClick={(e) => e.stopPropagation()} className="absolute top-1 inset-x-0 z-10 flex items-center gap-2 rounded-lg bg-emerald-950/95 border border-emerald-600/60 px-3 py-2 text-[12px]">
-            <span className="flex-1">《{targeting.name}》を使う相手をタップしてください</span>
-            <button type="button" onClick={() => setMode('skills')} className="px-2 py-1 rounded bg-slate-800 border border-slate-600 text-[11px]">
+            <span className="flex-1">{targeting.label}をタップしてください</span>
+            <button
+              type="button"
+              onClick={() => setMode(targeting.cmd.type === 'skill' ? 'skills' : null)}
+              className="px-2 py-1 rounded bg-slate-800 border border-slate-600 text-[11px]"
+            >
               戻る
             </button>
           </div>
@@ -5210,7 +5358,7 @@ function BattleScreen({ initial, initialEvents = [], title, onUpdate, onFinish, 
               {
                 label: '攻撃',
                 sub: cmds.attack.exhausted ? '威力半減' : `${cmds.attack.resource.toUpperCase()} ${cmds.attack.cost}`,
-                onClick: () => runCommand({ type: 'attack' }),
+                onClick: attackOrPick,
                 cls: 'bg-red-900/80 border-red-500/60',
               },
               { label: 'スキル', sub: `${cmds.skills.filter((x) => x.ok).length}種`, onClick: () => setMode('skills'), cls: 'bg-indigo-900/80 border-indigo-400/60' },
@@ -5350,7 +5498,7 @@ function demoBattleState() {
         skills: [battleSkill('EN-A1'), battleSkill('EN-B2'), battleSkill('EN-C1'), battleSkill('EN-C2')],
       }),
     ],
-    enemies: [buildEnemyUnit({ name: '大角ウサギの群れの主', level: 3, archetype: 'agile', difficulty: 'normal' }, true, 4)],
+    enemies: buildEncounter({ name: '大角ウサギの群れの主', level: 3, archetype: 'agile', difficulty: 'hard' }, true, 4),
     ctx: { formationLabels: { front: '前列', middle: '中列', back: '後列' } },
   });
 }
