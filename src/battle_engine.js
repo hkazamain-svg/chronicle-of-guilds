@@ -302,8 +302,9 @@ export function step(s, env, command = null) {
   } else if (u.side === 'enemy') {
     enemyAct(s, env, u, out);
   } else {
-    const cmd = command || autoCommand(s, env, u);
-    runCommand(s, env, u, cmd, out);
+    u.turns = (u.turns || 0) + 1;
+    const cmd = leadOverride(s, env, u, command || autoCommand(s, env, u), out);
+    if (cmd) runCommand(s, env, u, cmd, out);
   }
   finishTurn(s, env, u, out);
   return out;
@@ -311,6 +312,65 @@ export function step(s, env, command = null) {
 
 export function setAuto(s, on) {
   s.auto = Boolean(on);
+}
+
+// ---------------------------------------------------------------------------
+// 人を導く：仲間が指示どおりに動かない（問題行動）／指示を待たずに良い動きをする（良い行動）
+// u.lead = { incident: { id, atTurn, narration, line, done }, goodSupport, goodCover, goodTexts, grudges: [id] }
+function leadOverride(s, env, u, cmd, out) {
+  const L = u.lead;
+  if (!L) return cmd;
+  const team = allies(s).filter(isAlive);
+  const nameOf = (id) => (unitById(s, id) || {}).name || '';
+  // 良い行動：危ない仲間を、指示を待たずに支える
+  if (L.goodSupport && cmd.type !== 'skill') {
+    const weak = team.filter((a) => a.id !== u.id && a.hp / a.maxHp < 0.35).sort((a, b) => a.hp / a.maxHp - b.hp / b.maxHp)[0];
+    const heal = (u.skills || []).find((sk) => sk.effect === 'heal' && sk.target !== 'self' && skillUsability(s, u, sk).ok);
+    if (weak && heal && rnd(env) < L.goodSupport) {
+      const t = L.goodTexts?.['G-2'] || {};
+      emit(s, out, { kind: 'narration', actorId: u.id, text: (t.narration || '{名前}が{相手}の危機に気づいた！').replace('{名前}', u.name).replace('{相手}', weak.name) });
+      say(s, env, out, u, t.line || '');
+      s.goods = [...(s.goods || []), { unitId: u.id, goodId: 'G-2' }];
+      return { type: 'skill', skillId: heal.id, targetId: weak.id };
+    }
+  }
+  const inc = L.incident;
+  if (!inc || inc.done || (u.turns || 0) < inc.atTurn || (s.incidentCount || 0) >= (s.incidentCap || 2)) return cmd;
+  let next = cmd;
+  let other = '';
+  if (inc.id === 'B-1') {
+    next = autoCommand(s, env, u);
+    if (next.type === 'flee') next = { type: 'attack' };
+  } else if (inc.id === 'B-2') {
+    const big = (u.skills || []).filter((sk) => isOffensiveSkill(sk) && sk.effect !== 'charge' && skillUsability(s, u, sk).ok).sort((a, b) => skillPower(b) - skillPower(a))[0];
+    if (!big) return cmd;
+    next = { type: 'skill', skillId: big.id };
+  } else if (inc.id === 'B-3') {
+    next = null;
+  } else if (inc.id === 'B-4') {
+    next = { type: 'defend' };
+  } else if (inc.id === 'B-5') {
+    const sk = cmd.type === 'skill' ? (u.skills || []).find((x) => x.id === cmd.skillId) : null;
+    const supportive = sk && (sk.effect === 'heal' || sk.effect.startsWith('buff_'));
+    const targetId = sk && sk.target === 'ally' ? cmd.targetId : null;
+    const grudged = (L.grudges || []).find((g) => (targetId ? g === targetId : sk && sk.target === 'allies' && team.some((a) => a.id === g)));
+    if (!supportive || !grudged) return cmd;
+    other = nameOf(grudged);
+    next = { type: 'attack' };
+  } else if (inc.id === 'B-6') {
+    const sk = cmd.type === 'skill' ? (u.skills || []).find((x) => x.id === cmd.skillId) : null;
+    const careful = cmd.type === 'defend' || cmd.type === 'flee' || (sk && sk.effect === 'heal');
+    if (u.hp / u.maxHp >= 0.3 || !careful) return cmd;
+    next = { type: 'attack' };
+  }
+  inc.done = true;
+  s.incidentCount = (s.incidentCount || 0) + 1;
+  s.incidents = [...(s.incidents || []), { unitId: u.id, incidentId: inc.id }];
+  const fill = (t) => String(t || '').replace(/\{名前\}/g, u.name).replace(/\{相手\}/g, other);
+  emit(s, out, { kind: 'narration', actorId: u.id, incident: inc.id, text: fill(inc.narration) });
+  say(s, env, out, u, fill(inc.line));
+  s.keyMoments.push(fill(inc.narration));
+  return next;
 }
 
 function finishTurn(s, env, u, out, { keepStunGuard = false } = {}) {
@@ -728,6 +788,18 @@ function enemyAct(s, env, e, out) {
   emit(s, out, { kind: 'narration', actorId: e.id, text: `${e.name}の${useMag ? '魔導攻撃' : '攻撃'}！` });
   say(s, env, out, e, voice);
 
+  // 良い行動：育った仲間が、指示を待たずに弱った仲間の前に出る
+  if (target.hp / target.maxHp < 0.45) {
+    const guard = team.find((a) => a.id !== target.id && a.lead?.goodCover && a.hp / a.maxHp > 0.4 && rnd(env) < a.lead.goodCover);
+    if (guard) {
+      const t = guard.lead.goodTexts?.['G-1'] || {};
+      emit(s, out, { kind: 'narration', text: (t.narration || '{名前}が{相手}の前に飛び出した！').replace('{名前}', guard.name).replace('{相手}', target.name) });
+      say(s, env, out, guard, t.line || '');
+      s.goods = [...(s.goods || []), { unitId: guard.id, goodId: 'G-1' }];
+      s.keyMoments.push(`${guard.name}が指示を待たず${target.name}を庇った`);
+      target = guard;
+    }
+  }
   // 庇う：弱った主人公の前に信頼する仲間が割り込む
   if (target.isPlayer && target.hp / target.maxHp < 0.45) {
     const protector = team.find((u) => !u.isPlayer && (u.trust || 0) >= T.coverTrust && u.hp / u.maxHp > 0.4);

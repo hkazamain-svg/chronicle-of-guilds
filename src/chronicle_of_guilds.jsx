@@ -45,7 +45,26 @@ import {
   careBattleMods,
   careDiceMod,
   memoLines,
+  rel as careRelOf,
 } from './care_engine.js';
+import {
+  LEAD_DATA,
+  ensureLead,
+  maturityIndex,
+  maturityName,
+  addGrowth,
+  rollIncident,
+  incidentChance,
+  rollGood,
+  goodChance,
+  incidentTexts,
+  respond as leadRespond,
+  rollShock,
+  flawMemo,
+  INCIDENT_BY_ID,
+  GOOD_BY_ID,
+  LEAD_RULES,
+} from './lead_engine.js';
 
 // ============================================================================
 // 1. マスターデータ・世界観定義（中世ヨーロッパ風ファンタジー・日本円基準）
@@ -585,7 +604,7 @@ const AI_TIMEOUT_MS = 90000; // 夜の物語など長文の上限
 const AI_LIST_TIMEOUT_MS = 20000; // モデル一覧の取得
 const AI_SHORT_TIMEOUT_MS = 30000; // 接続テスト・会話劇など短い生成
 // 画面に表示する版。ブラウザが古い版を表示していないか確認するために使う
-const APP_BUILD = '2026-12-11 #29';
+const APP_BUILD = '2026-12-11 #30';
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
@@ -4891,6 +4910,32 @@ function createMissionBattle(saveData, enemySpec, isBoss) {
     a.speedMult = mods.speedMult;
     a.freezeChance = mods.freezeChance;
   });
+  // 人を導く：この戦いで指示に従わない人（最大2人）と、育った仲間の良い行動
+  const care = saveData.care;
+  if (care) {
+    const day = saveData.worldState?.day || 1;
+    let planned = 0;
+    allyList
+      .filter((a) => !a.isPlayer && care.people[a.id]?.lead)
+      .sort(() => Math.random() - 0.5)
+      .forEach((a) => {
+        const p = care.people[a.id];
+        const lead = { grudges: allyList.filter((o) => o.id !== a.id && !o.isPlayer && careRelOf(care, a.id, o.id).g >= 2).map((o) => o.id), goodTexts: {} };
+        ['G-1', 'G-2'].forEach((g) => (lead.goodTexts[g] = { narration: GOOD_BY_ID[g].narration, line: GOOD_BY_ID[g].line }));
+        lead.goodCover = goodChance(care, a.id, 'G-1');
+        lead.goodSupport = goodChance(care, a.id, 'G-2');
+        if (planned < 2) {
+          const inc = rollIncident(care, a.id, 'battle', { day, bossFight: isBoss });
+          if (inc) {
+            planned += 1;
+            const t = incidentTexts(care, a.id, inc, { 名前: a.name });
+            lead.incident = { id: inc.id, atTurn: 1 + Math.floor(Math.random() * 3), narration: t.narration, line: t.line };
+          }
+        }
+        if (p.lead.hiddenInjury) a.hp = Math.max(1, Math.round(a.hp * 0.7)); // 隠していた怪我
+        a.lead = lead;
+      });
+  }
   const fxList = enemySpec.effects || [];
   const has = (id) => fxList.some((e) => e.id === id);
   const maxDaily = saveData.worldState?.maxMissionsPerDay || 3;
@@ -4975,12 +5020,11 @@ function careNames(save) {
 function ensureCare(save) {
   if (!save.care || save.care.v !== 1) save.care = createCareState();
   ensurePerson(save.care, 'player', { isPlayer: true });
-  (save.party || []).forEach((m) =>
-    ensurePerson(save.care, m.id, {
-      text: [m.freeText?.lifeGoal, m.freeText?.growthStrategy, m.freeText?.innateTraits].filter(Boolean).join(' '),
-      roleLabel: ROLE_META[m.combatRole]?.label || '',
-    })
-  );
+  (save.party || []).forEach((m) => {
+    const text = [m.freeText?.lifeGoal, m.freeText?.growthStrategy, m.freeText?.innateTraits].filter(Boolean).join(' ');
+    const p = ensurePerson(save.care, m.id, { text, roleLabel: ROLE_META[m.combatRole]?.label || '' });
+    ensureLead(p, text);
+  });
   syncPeople(save.care, (save.party || []).map((m) => m.id));
   setCareDay(save.care, save.worldState?.day || 1);
   return save.care;
@@ -4989,7 +5033,30 @@ function ensureCare(save) {
 // 療養中でない仲間
 function activeMemberIds(save) {
   const day = save.worldState?.day || 1;
-  return (save.party || []).filter((m) => !(save.care && isRecovering(save.care, m.id, day))).map((m) => m.id);
+  return (save.party || [])
+    .filter((m) => !(save.care && isRecovering(save.care, m.id, day)) && !save.care?.people?.[m.id]?.lead?.benched)
+    .map((m) => m.id);
+}
+
+// ランクが上がるほど、出来事の負荷が重くなる（G×1.0、F×1.1、E×1.2、D×1.35、C以上×1.5）
+const RANK_LOAD_MULT = [1.0, 1.1, 1.2, 1.35, 1.5];
+function rankLoadMult(save) {
+  const top = Math.max(0, ...Object.values(save.guilds || {}).map((g) => g.rankIndex || 0));
+  return RANK_LOAD_MULT[Math.min(RANK_LOAD_MULT.length - 1, Math.floor(top / 3))];
+}
+
+// その日の店の値段の倍率（仲間が店主と揉めた／値切ってくれた）
+function shopMult(save) {
+  const mood = save.worldState?.shopMood;
+  return mood && mood.day === save.worldState.day ? mood : { buy: 1, sell: 1 };
+}
+
+// 人物メモ：分かってきた性質と癖
+function personMemo(save, id) {
+  const care = save.care;
+  if (!care?.people?.[id]) return [];
+  const p = care.people[id];
+  return [...memoLines(care, id), ...p.known.filter((k) => k.startsWith('flaw:')).map(flawMemo).filter(Boolean)];
 }
 
 function careLabel(scene, key) {
@@ -5752,6 +5819,10 @@ export default function App() {
   const [careTalk, setCareTalk] = useState(null);
   const [careNight, setCareNight] = useState(null);
   const [pendingPoint, setPendingPoint] = useState(null);
+  // 人を導く：対処を待つ問題行動の列（{ memberId, incidentId, harm, harmYen, client }）と、対処の結果
+  const [leadQueue, setLeadQueue] = useState([]);
+  const [leadResult, setLeadResult] = useState(null);
+  const queueLead = (item) => setLeadQueue((q) => [...q, item]);
   const [isGenerating, setIsGenerating] = useState(false);
   const [loadingLabel, setLoadingLabel] = useState('');
 
@@ -5823,6 +5894,31 @@ export default function App() {
       chatEndRef.current.scrollIntoView({ behavior: 'smooth' });
     }
   }, [activeTab, talkTargetId, saveData?.talkHistories]);
+
+  // 人を導く：街・取引タブに入ったら、その日の店の空気が決まる（仲間が店主と揉める／値切ってくれる）
+  useEffect(() => {
+    if (activeTab !== 'town' || !saveData || !(saveData.party || []).length) return;
+    const day = saveData.worldState.day;
+    if (saveData.worldState.shopMood?.day === day) return;
+    const ns = safeClone(saveData);
+    const care = ensureCare(ns);
+    const names = careNames(ns);
+    const members = activeMemberIds(ns);
+    ns.worldState.shopMood = { day, buy: 1, sell: 1 };
+    const angry = members.find((id) => care.people[id]?.lead?.flaws?.['F-4'] !== undefined && Math.random() < incidentChance(care, id, INCIDENT_BY_ID['T-1'], { day }));
+    if (angry) {
+      ns.worldState.shopMood = { day, buy: 1.2, sell: 0.8 };
+      queueLead({ memberId: angry, incidentId: 'T-1', harm: '今日の店の買値+20%・売値−20%' });
+    } else {
+      const haggler = members.find((id) => Math.random() < goodChance(care, id, 'G-5'));
+      if (haggler) {
+        ns.worldState.shopMood = { day, buy: 0.9, sell: 1 };
+        const g = GOOD_BY_ID['G-5'];
+        enqueuePopups([{ title: '仲間の機転', bullets: [g.narration.replace('{名前}', names[haggler]), `${names[haggler]}「${g.line}」`, '今日の店の買値−10%'], dialogues: [] }]);
+      }
+    }
+    setSaveData(ns);
+  }, [activeTab, saveData?.worldState?.day]);
 
   // 依頼の途中（行程・戦闘）を別保存：依頼が終わったら消す
   useEffect(() => {
@@ -6444,10 +6540,71 @@ export default function App() {
       const care = ensureCare(ns);
       const day = ns.worldState.day;
       const ids = ['player', ...activeMemberIds(ns)];
+      const load = rankLoadMult(ns);
       careSharedMission(care, ids);
-      careEvent(care, 'player', 'leaderMission');
-      if (res.kind !== 'clear') ids.forEach((id) => careEvent(care, id, 'missionFail'));
-      if ((ns.worldState.missionsToday || 0) >= (ns.worldState.maxMissionsPerDay || 3)) ids.forEach((id) => careEvent(care, id, 'fullDay'));
+      careEvent(care, 'player', 'leaderMission', load);
+      if (res.kind !== 'clear') ids.forEach((id) => careEvent(care, id, 'missionFail', load));
+      if ((ns.worldState.missionsToday || 0) >= (ns.worldState.maxMissionsPerDay || 3)) ids.forEach((id) => careEvent(care, id, 'fullDay', load));
+      // 人を導く：依頼人・ギルド長との揉め事、なくした戦利品、隠していた怪我／交渉をまとめる
+      const mission = activeQuest.mission;
+      const names = careNames(ns);
+      const members = activeMemberIds(ns);
+      members.forEach((id) => addGrowth(care.people[id], LEAD_RULES.growthMission));
+      let missionIncident = false;
+      for (const id of [...members].sort(() => Math.random() - 0.5)) {
+        if (missionIncident) break;
+        const inc = rollIncident(care, id, 'mission', { day }, null, (i) => ['M-1', 'M-2', 'M-5', 'M-6'].includes(i.id) && (res.kind === 'clear' || ['M-5', 'M-6'].includes(i.id)));
+        if (!inc) continue;
+        missionIncident = true;
+        let harm = '';
+        let harmYen = 0;
+        if (inc.id === 'M-1') {
+          harmYen = Math.round((mission.rewardYen || 0) / 2);
+          ns.worldState.yen = Math.max(0, ns.worldState.yen - harmYen);
+          harm = `報酬が半分になった（−${formatYen(harmYen)}）`;
+        } else if (inc.id === 'M-2') {
+          const g = ns.guilds[mission.guildId || 'subjugation'];
+          const lost = Math.round((mission.rewardContrib || 0) / 2);
+          if (g) g.contribution = Math.max(0, (g.contribution || 0) - lost);
+          harm = `ギルドの評価が下がった（貢献度−${lost}）`;
+        } else if (inc.id === 'M-5') {
+          if ((activeQuest.pendingLoots || []).length && ns.lootBag.length) {
+            ns.lootBag.pop();
+            harm = '道中の戦利品を1つ失った';
+          } else {
+            missionIncident = false;
+            continue;
+          }
+        } else if (inc.id === 'M-6') {
+          care.people[id].lead.hiddenInjury = true;
+          harm = '次の戦闘、本人は怪我を抱えたまま戦う（開始時HP−30%）';
+        }
+        queueLead({ memberId: id, incidentId: inc.id, harm, harmYen, client: mission.clientName || '依頼人' });
+      }
+      if (res.kind === 'clear' && !missionIncident) {
+        const negotiator = members.find((id) => goodChance(care, id, 'G-3') > Math.random());
+        if (negotiator) {
+          const bonus = Math.round((mission.rewardYen || 0) * 0.2);
+          ns.worldState.yen += bonus;
+          const g = GOOD_BY_ID['G-3'];
+          enqueuePopups([
+            {
+              title: '仲間の機転',
+              bullets: [g.narration.replace('{名前}', names[negotiator]).replace('{依頼人}', mission.clientName || '依頼人'), `${names[negotiator]}「${g.line}」`, `報酬+${formatYen(bonus)}`],
+              dialogues: [],
+            },
+          ]);
+        }
+      }
+      // 罰で外れていた仲間は、この依頼が終われば戻る。依頼中に「次の依頼から外す」と言われた人は、次の依頼で外れる
+      Object.values(care.people).forEach((p) => {
+        if (!p.lead) return;
+        p.lead.benched = false;
+        if (p.lead.benchNext) {
+          p.lead.benched = true;
+          p.lead.benchNext = false;
+        }
+      });
       addSigns(care, { day, memberIds: activeMemberIds(ns), names: careNames(ns), slot: 'expedition', want: 1 });
       const point = checkPointing(care, activeMemberIds(ns), careNames(ns), day);
       if (point) setPendingPoint(point);
@@ -6477,14 +6634,20 @@ export default function App() {
     // 支え合い：戦いで心身が削られる（倒れた・HPが3割を切った・仲間が倒れるのを見た）
     if (resolution.nextSave) {
       const care = ensureCare(resolution.nextSave);
+      const load = rankLoadMult(resolution.nextSave);
+      const careEventR = (c, id, key) => careEvent(c, id, key, load);
+      (state.incidents || []).forEach((inc) => queueLead({ memberId: inc.unitId, incidentId: inc.incidentId, harm: '戦闘での指示違反' }));
+      state.units.forEach((u) => {
+        if (care.people[u.id]?.lead) care.people[u.id].lead.hiddenInjury = false;
+      });
       const allyUnits = state.units.filter((u) => u.side === 'ally');
       const someoneFell = allyUnits.some((u) => u.hp <= 0);
       allyUnits.forEach((u) => {
         if (!care.people[u.id]) return;
-        careEvent(care, u.id, 'battle');
-        if (u.hp <= 0) careEvent(care, u.id, 'fainted');
-        else if (u.hp / u.maxHp < 0.3) careEvent(care, u.id, 'lowHp');
-        if (someoneFell && u.hp > 0) careEvent(care, u.id, 'sawFall');
+        careEventR(care, u.id, 'battle');
+        if (u.hp <= 0) careEventR(care, u.id, 'fainted');
+        else if (u.hp / u.maxHp < 0.3) careEventR(care, u.id, 'lowHp');
+        if (someoneFell && u.hp > 0) careEventR(care, u.id, 'sawFall');
       });
     }
     const sceneId = resolution.sceneSpec ? startScene(resolution.sceneSpec) : null;
@@ -6590,6 +6753,42 @@ export default function App() {
         dialogues: [],
       },
     ]);
+  };
+
+
+  // 人を導く：問題行動への対処
+  const answerLead = (response) => {
+    const item = leadQueue[0];
+    if (!item) return;
+    const ns = safeClone(saveData);
+    const care = ensureCare(ns);
+    const names = careNames(ns);
+    const incident = INCIDENT_BY_ID[item.incidentId];
+    const observers = activeMemberIds(ns).filter((id) => id !== item.memberId);
+    const res = leadRespond(care, item.memberId, incident, response, {
+      day: ns.worldState.day,
+      observers,
+      names: { 名前: names[item.memberId], 主人公: ns.profile.name },
+    });
+    const p = care.people[item.memberId];
+    // 依頼の外で罰を言い渡したら、次の依頼から外れる
+    if (!activeQuest && p?.lead?.benchNext) {
+      p.lead.benched = true;
+      p.lead.benchNext = false;
+    }
+    const member = ns.party.find((m) => m.id === item.memberId);
+    if (member) {
+      const delta = { improve: 15, defy: -30, shrink: -5, none: 0 }[res.result] + (response === 'cover' ? 40 : response === 'bench' ? -20 : 0);
+      member.trust = clamp((member.trust || 0) + delta, 0, 1000);
+    }
+    let refund = 0;
+    if (response === 'cover' && item.harmYen) {
+      refund = Math.round(item.harmYen / 2);
+      ns.worldState.yen += refund;
+    }
+    setSaveData(ns);
+    setLeadQueue((q) => q.slice(1));
+    setLeadResult({ ...item, response, ...res, refund, name: names[item.memberId] });
   };
 
   const handleConfirmStepOutcome = () => {
@@ -6946,11 +7145,39 @@ export default function App() {
 
     // 判定役：プレイヤーが選んだ人物（未選択なら能力値が最も高い人物）
     const candidates = getStepRollCandidates(step);
-    const bestHelper = candidates.find((c) => c.id === activeQuest.rollerId) || candidates[0];
+    let bestHelper = candidates.find((c) => c.id === activeQuest.rollerId) || candidates[0];
+    // 人を導く：功を焦る仲間が判定役を買って出る／萎縮しやすい人が指名されてすくむ／準備を怠った人がいる
+    let leadPenalty = 0;
+    const leadNotes = [];
+    const leadCare = saveData.care;
+    if (leadCare) {
+      const day = saveData.worldState.day;
+      const names = careNames(saveData);
+      const m4 = INCIDENT_BY_ID['M-4'];
+      const grabber = candidates.find(
+        (c) => !c.isPlayer && c.id !== bestHelper.id && leadCare.people[c.id]?.lead?.flaws?.['F-1'] !== undefined && Math.random() < incidentChance(leadCare, c.id, m4, { day })
+      );
+      if (grabber) {
+        bestHelper = grabber;
+        leadNotes.push(incidentTexts(leadCare, grabber.id, m4, { 名前: names[grabber.id] }).narration);
+        queueLead({ memberId: grabber.id, incidentId: 'M-4', harm: '指名していない人が判定役になった' });
+      } else if (!bestHelper.isPlayer && leadCare.people[bestHelper.id]?.lead?.flaws?.['F-7'] !== undefined && Math.random() < incidentChance(leadCare, bestHelper.id, m4, { day })) {
+        leadPenalty -= 2;
+        leadNotes.push(`${names[bestHelper.id]}は判定役を任されて、すくんでしまった（−2）`);
+        queueLead({ memberId: bestHelper.id, incidentId: 'M-4', harm: '判定役ですくんで、ダイス−2' });
+      }
+      const m3 = INCIDENT_BY_ID['M-3'];
+      const lazy = activeMemberIds(saveData).find((id) => leadCare.people[id]?.lead?.flaws?.['F-2'] !== undefined && Math.random() < incidentChance(leadCare, id, m3, { day }));
+      if (lazy) {
+        leadPenalty -= 2;
+        leadNotes.push(incidentTexts(leadCare, lazy, m3, { 名前: names[lazy] }).narration.replace('次の行程は苦しくなりそうだ。', '（−2）'));
+        queueLead({ memberId: lazy, incidentId: 'M-3', harm: 'この行程のダイス−2' });
+      }
+    }
     const escortBonus = saveData.escortCompanion ? 1 : 0;
     const buffBonus = saveData.worldState?.activeDailyBuff === 'scout_sense' ? 1 : 0;
     const careMod = careDiceMod(saveData.care, bestHelper.id);
-    const statBonus = Math.max(1, Math.floor(bestHelper.statVal / 4)) + escortBonus + buffBonus + careMod;
+    const statBonus = Math.max(1, Math.floor(bestHelper.statVal / 4)) + escortBonus + buffBonus + careMod + leadPenalty;
     const dc = stepDifficultyClass(activeQuest.mission.enemyLevel);
 
     const die1 = Math.floor(Math.random() * 6) + 1;
@@ -6960,9 +7187,16 @@ export default function App() {
     const isFinalBoss = Boolean(step.isFinalBossStep) || activeQuest.currentStepIndex === activeQuest.mission.steps.length - 1;
     const judged = judgeStepDice({ die1, die2, bonus: statBonus, dc, isFinal: isFinalBoss, rollerId: bestHelper.id });
     const { outcomeType, tier } = judged;
-    if (tier === 'fail' || tier === 'disaster') {
+    {
+      // 判定役の重責と成長：失敗は重責、仲間が成功すれば成長点（任された機会に応えた）
       const ns = safeClone(saveData);
-      careEvent(ensureCare(ns), bestHelper.id, 'diceFail');
+      const nc = ensureCare(ns);
+      if (tier === 'fail' || tier === 'disaster') {
+        careEvent(nc, bestHelper.id, 'diceFail', rankLoadMult(ns));
+        if (!bestHelper.isPlayer && nc.people[bestHelper.id]) nc.people[bestHelper.id].w = Math.min(100, nc.people[bestHelper.id].w + 6);
+      } else if ((tier === 'great' || tier === 'success') && !bestHelper.isPlayer) {
+        addGrowth(nc.people[bestHelper.id], LEAD_RULES.growthDice);
+      }
       setSaveData(ns);
     }
     let foundLoot = null;
@@ -6993,6 +7227,7 @@ export default function App() {
       summaryText = '死角からの奇襲を受け、包囲された状態で戦闘が始まった！';
     }
     if (judged.trap) summaryText += `（全員のHP-${Math.round(TRAP_HP_RATIO * 100)}%）`;
+    if (leadNotes.length) summaryText = `${leadNotes.join('／')}　${summaryText}`;
     const effectTexts = judged.effects.map((e) => `${DICE_EFFECT_META[e.id].label}：${DICE_EFFECT_META[e.id].desc}`);
 
     const sceneId = startScene(
@@ -7614,9 +7849,64 @@ ${combatsText}
     sleepers.forEach((id) => careEvent(care, id, 'sleep'));
     if (spot.id.startsWith('camp_')) sleepers.forEach((id) => careEvent(care, id, 'camp'));
     if ((saveData.worldState.missionsToday || 0) === 0) sleepers.forEach((id) => careEvent(care, id, 'restDay'));
+    // 人を導く：夜の問題行動（酒場で騒ぐ・見張りで居眠り・夜中の口論）／火の番
+    let restIncident = false;
+    for (const id of [...nightMembers].sort(() => Math.random() - 0.5)) {
+      const inc = rollIncident(care, id, 'rest', { day: finishedDay }, null, (i) => i.id !== 'R-2' || spot.id.startsWith('camp_'));
+      if (!inc || (inc.id === 'R-1' && !spot.cost)) continue;
+      restIncident = true;
+      let harm = '';
+      let harmYen = 0;
+      let other = '';
+      if (inc.id === 'R-1') {
+        harmYen = spot.cost;
+        nextSave.worldState.yen = Math.max(0, nextSave.worldState.yen - harmYen);
+        const m = nextSave.party.find((x) => x.id === id);
+        if (m) {
+          m.resources.sp.current = Math.round(m.resources.sp.current * 0.7);
+          m.resources.mp.current = Math.round(m.resources.mp.current * 0.7);
+        }
+        harm = `宿代が倍になった（−${formatYen(harmYen)}）。本人のSP・MPが3割減った`;
+      } else if (inc.id === 'R-2') {
+        [nextSave.status.resources, ...nextSave.party.map((m) => m.resources)].forEach((r) => (r.hp.current = Math.max(1, Math.round(r.hp.current * 0.8))));
+        harm = '夜襲を受け、全員のHPが2割減った';
+      } else if (inc.id === 'R-3') {
+        const others = nightMembers.filter((x) => x !== id);
+        other = others.length ? others[Math.floor(Math.random() * others.length)] : '';
+        sleepers.forEach((sid) => care.people[sid] && (care.people[sid].r = Math.min(100, care.people[sid].r + 7)));
+        if (other) {
+          careRelOf(care, id, other).g += 2;
+          careRelOf(care, other, id).g += 1;
+        }
+        harm = '誰も心が休まらなかった。二人の間にわだかまりが残った';
+      }
+      queueLead({ memberId: id, incidentId: inc.id, harm, harmYen, other });
+      break;
+    }
+    if (!restIncident) {
+      const keeper = nightMembers.find((id) => Math.random() < goodChance(care, id, 'G-4'));
+      if (keeper) {
+        sleepers.forEach((sid) => care.people[sid] && (care.people[sid].e = Math.max(0, care.people[sid].e - 8)));
+        const g = GOOD_BY_ID['G-4'];
+        enqueuePopups([{ title: '仲間の気遣い', bullets: [g.narration.replace('{名前}', careNamesMap[keeper]), `${careNamesMap[keeper]}「${g.line}」`], dialogues: [] }]);
+      }
+    }
     const collapsed = careNightEnd(care, finishedDay, ['player', ...nextSave.party.map((m) => m.id)]);
     setCareDay(care, nextSave.worldState.day);
     addSigns(care, { day: nextSave.worldState.day, memberIds: activeMemberIds(nextSave), names: careNamesMap, slot: 'morning', want: 2 });
+    // 防げない出来事（7日に1回ほど）と、朝の無駄遣い
+    const shock = rollShock(care, ['player', ...activeMemberIds(nextSave)]);
+    if (shock) {
+      care.signs.push({ key: `${nextSave.worldState.day}_shock`, day: nextSave.worldState.day, slot: 'morning', kind: 'shock', personId: shock.id, text: shock.shock.text.replace('{名前}', careNamesMap[shock.id]) });
+    }
+    const spender = activeMemberIds(nextSave).find(
+      (id) => care.people[id]?.lead?.flaws?.['F-5'] !== undefined && Math.random() < incidentChance(care, id, INCIDENT_BY_ID['T-2'], { day: nextSave.worldState.day })
+    );
+    if (spender) {
+      const lost = Math.min(nextSave.worldState.yen, 500 + Math.floor(Math.random() * 16) * 100);
+      nextSave.worldState.yen -= lost;
+      queueLead({ memberId: spender, incidentId: 'T-2', harm: `パーティの財布から${formatYen(lost)}減っていた`, harmYen: lost });
+    }
     if (collapsed.length) {
       enqueuePopups([
         {
@@ -9439,7 +9729,8 @@ ${combatsText}
 
                     {shopMode === 'buy' && (
                       <section className="space-y-2">
-                        {orderTiers.map((tier) => {
+                        {orderTiers.map((tierBase) => {
+                          const tier = { ...tierBase, cost: Math.round(tierBase.cost * shopMult(saveData).buy) };
                           const unlocked = crafter.craftLevel >= tier.reqLv;
                           const rMeta = EQUIPMENT_RARITY_META[tier.rarity] || EQUIPMENT_RARITY_META.uncommon;
                           return (
@@ -9577,7 +9868,7 @@ ${combatsText}
                           <div className="space-y-2">
                             {eligibleLoots.map((item) => {
                               const def = LOOT_MASTER[item.lootId] || { name: '戦利品', baseValue: 1500 };
-                              const sellPrice = Math.round(def.baseValue * (1 + (crafter.craftLevel - 1) * 0.08));
+                              const sellPrice = Math.round(def.baseValue * (1 + (crafter.craftLevel - 1) * 0.08) * shopMult(saveData).sell);
                               return (
                                 <div
                                   key={item.uid}
@@ -9622,7 +9913,7 @@ ${combatsText}
                             })}
 
                             {eligibleEquips.map((eq) => {
-                              const sellPrice = Math.round((eq.baseValue || 1500) * (1 + (eq.enhanceLevel || 0) * 0.25));
+                              const sellPrice = Math.round((eq.baseValue || 1500) * (1 + (eq.enhanceLevel || 0) * 0.25) * shopMult(saveData).sell);
                               return (
                                 <div
                                   key={eq.uid}
@@ -9689,7 +9980,7 @@ ${combatsText}
                             {equippedTargets.map(({ ownerId, ownerName, eq }) => {
                               const curEnh = eq.enhanceLevel || 0;
                               const maxEnh = crafter.craftLevel * 2;
-                              const enhCost = enhanceCost(curEnh);
+                              const enhCost = Math.round(enhanceCost(curEnh) * shopMult(saveData).buy);
                               const canEnh = curEnh < maxEnh;
                               return (
                                 <div
@@ -10102,11 +10393,14 @@ ${combatsText}
                 {partySubTab === 'status' && (
                   <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-3 text-xs">
                     {(() => {
-                      const lines = memoLines(saveData.care || { people: {} }, isPlayerSelected ? 'player' : activeUnit.id);
+                      const lines = personMemo(saveData, isPlayerSelected ? 'player' : activeUnit.id);
+                      const lp = !isPlayerSelected ? saveData.care?.people?.[activeUnit.id] : null;
                       return (
                         <div className="rounded-xl border border-sky-800/50 bg-sky-950/20 p-2.5 space-y-1">
                           <div className="text-[10px] font-extrabold text-sky-200">
                             {isPlayerSelected ? '仲間が気づいた、あなたのこと' : '分かってきたこと'}
+                            {lp?.lead && <span className="ml-1.5 px-1.5 py-0.5 rounded bg-slate-800 text-amber-200">{maturityName(lp)}</span>}
+                            {lp?.lead?.benched && <span className="ml-1 text-rose-300">（次の依頼は外れている）</span>}
                           </div>
                           {lines.length === 0 ? (
                             <p className="text-[10px] text-slate-500">
@@ -10990,6 +11284,69 @@ ${combatsText}
                     className="w-full py-2 rounded-xl bg-sky-600 text-slate-950 font-extrabold text-xs"
                   >
                     {careTalk.after ? '眠りにつく' : '閉じる'}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* 人を導く：問題行動への対処と、その結果 */}
+      {(leadResult || leadQueue[0]) && !currentPopup && !dicePopup && !liveBattle && !careTalk && !careNight && !pendingPoint && !nightStoryModal && (() => {
+        const item = leadResult || leadQueue[0];
+        const m = saveData.party.find((x) => x.id === item.memberId);
+        const inc = INCIDENT_BY_ID[item.incidentId];
+        const names = careNames(saveData);
+        const fill = (t) =>
+          String(t || '')
+            .replace(/\{名前\}/g, names[item.memberId] || '')
+            .replace(/\{相手\}/g, names[item.other] || '仲間')
+            .replace(/\{依頼人\}/g, item.client || '依頼人')
+            .replace(/\{主人公\}/g, saveData.profile.name);
+        const p = saveData.care?.people?.[item.memberId];
+        const RESULT_LABEL = { improve: '改めた', defy: '反発した', shrink: '萎縮してしまった', none: '響かなかった' };
+        return (
+          <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="w-full max-w-md bg-slate-900 border-2 border-orange-400/60 rounded-2xl p-4 space-y-3 shadow-2xl max-h-[92vh] overflow-y-auto">
+              <div className="flex items-start gap-2">
+                <Portrait src={m?.portrait} name={m?.name} size="md" />
+                <div className="min-w-0">
+                  <div className="text-[10px] font-bold text-orange-300">
+                    {leadResult ? '対処の結果' : `問題行動：${inc?.name}`}
+                    {p && <span className="ml-1 text-slate-400">（{maturityName(p)}）</span>}
+                  </div>
+                  <p className="text-xs text-slate-100 leading-relaxed mt-0.5">{fill(inc?.narration)}</p>
+                  {item.harm && <p className="text-[11px] text-rose-300 mt-0.5">実害：{item.harm}</p>}
+                </div>
+              </div>
+              {!leadResult ? (
+                <div className="grid grid-cols-2 gap-2">
+                  {['scold', 'coach', 'trust', 'bench', 'cover', 'ignore'].map((k) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => answerLead(k)}
+                      className="px-2 py-2 rounded-xl bg-slate-950 border border-slate-700 hover:border-orange-400/60 text-xs font-extrabold text-slate-100"
+                    >
+                      {LEAD_DATA.responseLabels[k]}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="space-y-1.5 text-xs">
+                  <p className="text-slate-300">{saveData.profile.name}：{fill(leadResult.playerLine)}</p>
+                  <p className="text-slate-100">
+                    {leadResult.memberLine.startsWith('（') ? fill(leadResult.memberLine) : `${names[item.memberId]}「${fill(leadResult.memberLine)}」`}
+                  </p>
+                  <p className="text-[11px] font-bold text-orange-200">
+                    {names[item.memberId]}は{RESULT_LABEL[leadResult.result]}。
+                    {leadResult.grew && ` ${names[item.memberId]}は「${leadResult.grew}」になった。`}
+                    {leadResult.refund > 0 && ` 頭を下げて${formatYen(leadResult.refund)}を取り戻した。`}
+                    {leadResult.response === 'bench' && ' 次の依頼から外れてもらう。'}
+                  </p>
+                  <button type="button" onClick={() => setLeadResult(null)} className="w-full py-2 rounded-xl bg-orange-500 text-slate-950 font-extrabold text-xs">
+                    閉じる
                   </button>
                 </div>
               )}

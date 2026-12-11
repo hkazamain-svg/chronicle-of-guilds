@@ -45,3 +45,10 @@ npm run build
 ```
 
 計算は `src/care_engine.js`（画面を持たない部品）、仕様は `design/care_spec.md`。
+
+`design/lead_draft.xlsx`（人を導く：癖・問題行動・対処・成熟など）を編集したら:
+
+```sh
+python3 scripts/import_lead.py    # src/lead.generated.json を生成
+npm run build
+```
