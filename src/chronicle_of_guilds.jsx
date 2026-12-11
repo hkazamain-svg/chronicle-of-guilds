@@ -21,6 +21,31 @@ import {
   skillChance,
   toCombatResult,
 } from './battle_engine.js';
+import {
+  CARE_DATA,
+  createCareState,
+  setCareDay,
+  ensurePerson,
+  syncPeople,
+  rel as careRel,
+  stageOf as careStageOf,
+  isRecovering,
+  applyEvent as careEvent,
+  sharedMission as careSharedMission,
+  resolveCare,
+  familyMeal,
+  leanOn,
+  nightlyPeerCare,
+  addSigns,
+  selfTalk,
+  checkPointing,
+  pointReply,
+  applyPointResponse,
+  nightEnd as careNightEnd,
+  careBattleMods,
+  careDiceMod,
+  memoLines,
+} from './care_engine.js';
 
 // ============================================================================
 // 1. マスターデータ・世界観定義（中世ヨーロッパ風ファンタジー・日本円基準）
@@ -560,7 +585,7 @@ const AI_TIMEOUT_MS = 90000; // 夜の物語など長文の上限
 const AI_LIST_TIMEOUT_MS = 20000; // モデル一覧の取得
 const AI_SHORT_TIMEOUT_MS = 30000; // 接続テスト・会話劇など短い生成
 // 画面に表示する版。ブラウザが古い版を表示していないか確認するために使う
-const APP_BUILD = '2026-12-10 #28';
+const APP_BUILD = '2026-12-11 #29';
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
@@ -3732,6 +3757,11 @@ function sanitizeSaveData(raw) {
   ) {
     cloned.boardMissions = buildMissionBlueprints(cloned);
   }
+  const loadedCare = ensureCare(cloned);
+  // その日の兆候がまだなければ（読み込み直後など）、朝の兆候を出す
+  if (loadedCare.signDay !== cloned.worldState.day) {
+    addSigns(loadedCare, { day: cloned.worldState.day, memberIds: activeMemberIds(cloned), names: careNames(cloned), slot: 'morning', want: 2 });
+  }
   return cloned;
 }
 
@@ -4849,7 +4879,18 @@ function buildEncounter(spec, isBoss) {
 }
 
 function createMissionBattle(saveData, enemySpec, isBoss) {
-  const allyList = [battleAllyFromSave(saveData), ...(saveData.party || []).map(battleAllyFromMember)];
+  const activeIds = activeMemberIds(saveData);
+  const allyList = [
+    battleAllyFromSave(saveData),
+    ...(saveData.party || []).filter((m) => activeIds.includes(m.id)).map(battleAllyFromMember),
+  ];
+  allyList.forEach((a) => {
+    const mods = careBattleMods(saveData.care, a.id);
+    a.careAtk = mods.atkMult;
+    a.careDmg = mods.dmgTakenMult;
+    a.speedMult = mods.speedMult;
+    a.freezeChance = mods.freezeChance;
+  });
   const fxList = enemySpec.effects || [];
   const has = (id) => fxList.some((e) => e.id === id);
   const maxDaily = saveData.worldState?.maxMissionsPerDay || 3;
@@ -4921,6 +4962,84 @@ function persistQuestInProgress(save, activeQuest, battle) {
   } catch (_e) {
     // 容量不足などは無視（再開できないだけ）
   }
+}
+
+// ---------------------------------------------------------------------------
+// 支え合い（チームケア）：セーブの care を整え、名前や関わる相手を出す。仕様は design/care_spec.md
+function careNames(save) {
+  const names = { player: save.profile.name };
+  (save.party || []).forEach((m) => (names[m.id] = m.name));
+  return names;
+}
+
+function ensureCare(save) {
+  if (!save.care || save.care.v !== 1) save.care = createCareState();
+  ensurePerson(save.care, 'player', { isPlayer: true });
+  (save.party || []).forEach((m) =>
+    ensurePerson(save.care, m.id, {
+      text: [m.freeText?.lifeGoal, m.freeText?.growthStrategy, m.freeText?.innateTraits].filter(Boolean).join(' '),
+      roleLabel: ROLE_META[m.combatRole]?.label || '',
+    })
+  );
+  syncPeople(save.care, (save.party || []).map((m) => m.id));
+  setCareDay(save.care, save.worldState?.day || 1);
+  return save.care;
+}
+
+// 療養中でない仲間
+function activeMemberIds(save) {
+  const day = save.worldState?.day || 1;
+  return (save.party || []).filter((m) => !(save.care && isRecovering(save.care, m.id, day))).map((m) => m.id);
+}
+
+function careLabel(scene, key) {
+  return CARE_DATA.labels.find((l) => l.scene === scene && l.key === key)?.text || key;
+}
+const CARE_HYPS = [
+  { key: 'e', label: careLabel('見立て', '疲れている') },
+  { key: 'r', label: careLabel('見立て', '余裕がない') },
+  { key: 'w', label: careLabel('見立て', '自信をなくしている') },
+  { key: 'leave', label: careLabel('見立て', 'そっとしておく') },
+];
+const CARE_WAYS = [
+  { key: 'listen', label: careLabel('関わり方', '受け止める') },
+  { key: 'help', label: careLabel('関わり方', '手を貸す') },
+  { key: 'advise', label: careLabel('関わり方', '知恵を貸す') },
+  { key: 'praise', label: careLabel('関わり方', '認める') },
+];
+
+// 仲間の様子：今日見えた兆候と、主人公の言い分、療養中の人
+function CareSignList({ save, compact = false }) {
+  const care = save?.care;
+  if (!care) return null;
+  const day = save.worldState.day;
+  const names = careNames(save);
+  const portraitOf = (id) => (id === 'player' ? save.profile.portrait : save.party.find((m) => m.id === id)?.portrait);
+  const signs = care.signDay === day ? care.signs : [];
+  const recovering = ['player', ...save.party.map((m) => m.id)].filter((id) => isRecovering(care, id, day));
+  return (
+    <section className={`${compact ? '' : 'bg-slate-900 border border-sky-800/50 rounded-2xl p-3'} space-y-1.5`}>
+      {!compact && <h3 className="text-xs font-extrabold text-sky-200">仲間の様子</h3>}
+      {signs.length === 0 && <p className="text-[11px] text-slate-500">今日はまだ、目に留まった変化はない。</p>}
+      {signs.map((sg) => (
+        <div key={sg.key} className="flex items-start gap-2">
+          <Portrait src={portraitOf(sg.kind === 'point' ? sg.actorId : sg.personId)} name={names[sg.kind === 'point' ? sg.actorId : sg.personId]} size="xs" />
+          <p className="text-[11px] text-slate-200 leading-snug pt-0.5">{sg.text}</p>
+        </div>
+      ))}
+      {recovering.map((id) => (
+        <p key={`rec_${id}`} className="text-[11px] text-rose-300">
+          {names[id]}は療養中（{care.people[id].recoverUntil}日目の朝まで）
+        </p>
+      ))}
+      <div className="flex items-start gap-2 pt-1 border-t border-slate-800/70">
+        <Portrait src={save.profile.portrait} name={save.profile.name} size="xs" />
+        <p className="text-[11px] text-slate-400 leading-snug pt-0.5">
+          {save.profile.name}「{selfTalk(care, day)}」
+        </p>
+      </div>
+    </section>
+  );
 }
 
 // 敵の仮アイコン（タイプ別）。画像が用意されたら差し替える
@@ -5629,6 +5748,10 @@ export default function App() {
   const [dicePopup, setDicePopup] = useState(null);
   const [battleReport, setBattleReport] = useState(null);
   const [popupQueue, setPopupQueue] = useState([]);
+  // 支え合い：関わりの画面（{ mode, mult, uMult, step, targetId, hyp, result, after }）・夜の過ごし方・仲間の指摘
+  const [careTalk, setCareTalk] = useState(null);
+  const [careNight, setCareNight] = useState(null);
+  const [pendingPoint, setPendingPoint] = useState(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [loadingLabel, setLoadingLabel] = useState('');
 
@@ -5857,6 +5980,7 @@ export default function App() {
     };
 
     initialData.boardMissions = buildMissionBlueprints(initialData);
+    ensureCare(initialData);
     setSaveData(initialData);
     enqueuePopups([
       {
@@ -6315,6 +6439,19 @@ export default function App() {
   // 計算済みの結果を画面に反映する。sceneId は完了場面の会話（先行生成済み）
   const applyStepResolution = (res, sceneId) => {
     if (!res) return;
+    if (res.nextSave && !res.nextActiveQuest && ['clear', 'retreat', 'defeat'].includes(res.kind)) {
+      const ns = res.nextSave;
+      const care = ensureCare(ns);
+      const day = ns.worldState.day;
+      const ids = ['player', ...activeMemberIds(ns)];
+      careSharedMission(care, ids);
+      careEvent(care, 'player', 'leaderMission');
+      if (res.kind !== 'clear') ids.forEach((id) => careEvent(care, id, 'missionFail'));
+      if ((ns.worldState.missionsToday || 0) >= (ns.worldState.maxMissionsPerDay || 3)) ids.forEach((id) => careEvent(care, id, 'fullDay'));
+      addSigns(care, { day, memberIds: activeMemberIds(ns), names: careNames(ns), slot: 'expedition', want: 1 });
+      const point = checkPointing(care, activeMemberIds(ns), careNames(ns), day);
+      if (point) setPendingPoint(point);
+    }
     setSaveData(res.nextSave);
     liveBattleRef.current = null;
     setLiveBattle(null);
@@ -6337,6 +6474,19 @@ export default function App() {
       foundYen: 0,
       remainingEffects: lb.remainingEffects,
     });
+    // 支え合い：戦いで心身が削られる（倒れた・HPが3割を切った・仲間が倒れるのを見た）
+    if (resolution.nextSave) {
+      const care = ensureCare(resolution.nextSave);
+      const allyUnits = state.units.filter((u) => u.side === 'ally');
+      const someoneFell = allyUnits.some((u) => u.hp <= 0);
+      allyUnits.forEach((u) => {
+        if (!care.people[u.id]) return;
+        careEvent(care, u.id, 'battle');
+        if (u.hp <= 0) careEvent(care, u.id, 'fainted');
+        else if (u.hp / u.maxHp < 0.3) careEvent(care, u.id, 'lowHp');
+        if (someoneFell && u.hp > 0) careEvent(care, u.id, 'sawFall');
+      });
+    }
     const sceneId = resolution.sceneSpec ? startScene(resolution.sceneSpec) : null;
     applyStepResolution(resolution, sceneId);
   };
@@ -6345,6 +6495,101 @@ export default function App() {
     if (!liveBattleRef.current) return;
     liveBattleRef.current = { ...liveBattleRef.current, state, events };
     persistQuestInProgress(saveData, activeQuest, liveBattleRef.current);
+  };
+
+
+  // ==========================================================================
+  // 支え合い：関わる（見立て → 関わり方 → 反応）
+  // mode: 'night'（夜）| 'expedition'（遠征の合間・効き目半分）| 'day'（町の昼・依頼を1件使う）
+  const openCareTalk = (mode, after = null) => {
+    const opts = { night: { mult: 1, uMult: 1 }, expedition: { mult: 0.5, uMult: 1 }, day: { mult: 1.5, uMult: 2 } }[mode];
+    setCareTalk({ mode, ...opts, step: 'who', targetId: null, hyp: null, result: null, after });
+  };
+
+  const runCareTalk = (targetId, hyp, way) => {
+    const ns = safeClone(saveData);
+    const care = ensureCare(ns);
+    const names = careNames(ns);
+    const res = resolveCare(care, 'player', targetId, hyp, way || 'leave', {
+      mult: careTalk.mult,
+      uMult: careTalk.uMult,
+      names: { 名前: names[targetId] },
+    });
+    const member = ns.party.find((m) => m.id === targetId);
+    if (member && res.trustDelta) member.trust = clamp((member.trust || 0) + res.trustDelta * 5, 0, 1000);
+    if (careTalk.mode === 'day') ns.worldState.missionsToday = (ns.worldState.missionsToday || 0) + 1;
+    setSaveData(ns);
+    setCareTalk((cur) => cur && { ...cur, step: 'result', targetId, hyp, result: res });
+  };
+
+  const finishCareTalk = () => {
+    const after = careTalk?.after;
+    setCareTalk(null);
+    if (after) after();
+  };
+
+  // 夜の過ごし方（1人と過ごす以外）
+  const runCareNight = (choice) => {
+    const spot = careNight.spot;
+    if (choice === 'talk') {
+      setCareNight(null);
+      openCareTalk('night', () => proceedLodging(spot));
+      return;
+    }
+    const ns = safeClone(saveData);
+    const care = ensureCare(ns);
+    const names = careNames(ns);
+    const members = activeMemberIds(ns);
+    if (choice === 'meal') {
+      familyMeal(care, ['player', ...members]);
+      setSaveData(ns);
+      setCareNight({ spot, done: { title: '皆で食卓を囲んだ', lines: ['湯気の立つ鍋を囲み、他愛ない話で夜が更けていった。'] } });
+      return;
+    }
+    if (choice === 'lean') {
+      const r = leanOn(care, members, names);
+      setSaveData(ns);
+      setCareNight({
+        spot,
+        done: {
+          title: '今夜は皆に任せて休んだ',
+          lines: r
+            ? [`${names[r.actorId]}が、あなたの様子を気にかけてくれた。`, r.text.replace(names.player, 'あなた')]
+            : ['静かな夜だった。'],
+          actorId: r?.actorId,
+        },
+      });
+      return;
+    }
+    setCareNight(null);
+    proceedLodging(spot);
+  };
+
+  // 仲間の指摘に応える
+  const answerPoint = (choice) => {
+    const pt = pendingPoint;
+    setPendingPoint(null);
+    if (!pt) return;
+    const ns = safeClone(saveData);
+    const care = ensureCare(ns);
+    applyPointResponse(care, pt.speakerId, choice, ns.worldState.day);
+    const member = ns.party.find((m) => m.id === pt.speakerId);
+    if (member) member.trust = clamp((member.trust || 0) + (choice === 'accept' ? 25 : -15), 0, 1000);
+    if (choice === 'accept') ns.worldState.missionsToday = ns.worldState.maxMissionsPerDay || 3;
+    setSaveData(ns);
+    const reply = pointReply(care, choice, care.people[pt.speakerId]?.traits.vent);
+    const names = careNames(ns);
+    enqueuePopups([
+      {
+        title: choice === 'accept' ? '今日はここまでにした' : '大丈夫だと言って進んだ',
+        bullets: [
+          `${ns.profile.name}「${reply.player}」`,
+          reply.member.startsWith('（') ? reply.member.replace('{A}', names[pt.speakerId]) : `${names[pt.speakerId]}「${reply.member}」`,
+          ...(choice === 'accept' ? ['今日の残りの依頼はやめて、体を休めることにした'] : []),
+        ],
+        dialogues: [],
+      },
+    ]);
   };
 
   const handleConfirmStepOutcome = () => {
@@ -6582,6 +6827,19 @@ export default function App() {
 
   const handleStartMission = (mission) => {
     if (!saveData) return;
+    if (saveData.care && isRecovering(saveData.care, 'player', saveData.worldState.day)) {
+      enqueuePopups([
+        {
+          title: '体が動かない',
+          bullets: [
+            `${saveData.profile.name}は心身を壊して療養中です（${saveData.care.people.player.recoverUntil}日目の朝まで）`,
+            '「休息・情勢」タブで宿に泊まり、日を進めてください',
+          ],
+          dialogues: [],
+        },
+      ]);
+      return;
+    }
     const maxDaily = saveData.worldState.maxMissionsPerDay || 3;
     if ((saveData.worldState.missionsToday || 0) >= maxDaily) {
       enqueuePopups([
@@ -6670,7 +6928,7 @@ export default function App() {
         isPlayer: true,
         statVal: pAttr[step.checkStat] || 10,
       },
-      ...(saveData.party || []).map((m) => ({
+      ...(saveData.party || []).filter((m) => activeMemberIds(saveData).includes(m.id)).map((m) => ({
         id: m.id,
         name: m.name,
         firstPerson: m.firstPerson,
@@ -6691,7 +6949,8 @@ export default function App() {
     const bestHelper = candidates.find((c) => c.id === activeQuest.rollerId) || candidates[0];
     const escortBonus = saveData.escortCompanion ? 1 : 0;
     const buffBonus = saveData.worldState?.activeDailyBuff === 'scout_sense' ? 1 : 0;
-    const statBonus = Math.max(1, Math.floor(bestHelper.statVal / 4)) + escortBonus + buffBonus;
+    const careMod = careDiceMod(saveData.care, bestHelper.id);
+    const statBonus = Math.max(1, Math.floor(bestHelper.statVal / 4)) + escortBonus + buffBonus + careMod;
     const dc = stepDifficultyClass(activeQuest.mission.enemyLevel);
 
     const die1 = Math.floor(Math.random() * 6) + 1;
@@ -6701,6 +6960,11 @@ export default function App() {
     const isFinalBoss = Boolean(step.isFinalBossStep) || activeQuest.currentStepIndex === activeQuest.mission.steps.length - 1;
     const judged = judgeStepDice({ die1, die2, bonus: statBonus, dc, isFinal: isFinalBoss, rollerId: bestHelper.id });
     const { outcomeType, tier } = judged;
+    if (tier === 'fail' || tier === 'disaster') {
+      const ns = safeClone(saveData);
+      careEvent(ensureCare(ns), bestHelper.id, 'diceFail');
+      setSaveData(ns);
+    }
     let foundLoot = null;
     let foundYen = 0;
 
@@ -7190,6 +7454,15 @@ ${combatsText}
 
   const handleChooseLodging = (spot) => {
     if (!saveData || isGenerating || !canAffordLodging(spot)) return;
+    if (activeMemberIds(saveData).length > 0) {
+      setCareNight({ spot });
+      return;
+    }
+    proceedLodging(spot);
+  };
+
+  const proceedLodging = (spot) => {
+    if (!saveData || isGenerating) return;
     const place = STORY_PLACE_BY_INN[spot.id];
     const present = place ? storyNpcsAtPlace(saveData, place.id) : [];
     if (present.length === 0) {
@@ -7331,6 +7604,33 @@ ${combatsText}
     healUnit(nextSave.status.resources);
     nextSave.party.forEach((m) => healUnit(m.resources));
 
+    // 支え合い：仲間同士の支え合い → 眠り → 崩れの判定 → 朝の兆候
+    const care = ensureCare(nextSave);
+    const careNamesMap = careNames(nextSave);
+    setCareDay(care, finishedDay);
+    const nightMembers = activeMemberIds({ ...nextSave, worldState: { ...nextSave.worldState, day: finishedDay } });
+    const peerReports = nightlyPeerCare(care, nightMembers, careNamesMap);
+    const sleepers = ['player', ...nightMembers];
+    sleepers.forEach((id) => careEvent(care, id, 'sleep'));
+    if (spot.id.startsWith('camp_')) sleepers.forEach((id) => careEvent(care, id, 'camp'));
+    if ((saveData.worldState.missionsToday || 0) === 0) sleepers.forEach((id) => careEvent(care, id, 'restDay'));
+    const collapsed = careNightEnd(care, finishedDay, ['player', ...nextSave.party.map((m) => m.id)]);
+    setCareDay(care, nextSave.worldState.day);
+    addSigns(care, { day: nextSave.worldState.day, memberIds: activeMemberIds(nextSave), names: careNamesMap, slot: 'morning', want: 2 });
+    if (collapsed.length) {
+      enqueuePopups([
+        {
+          title: '朝、起き上がれなかった',
+          bullets: collapsed.map((id) =>
+            id === 'player'
+              ? `${nextSave.profile.name}は朝、体が動かなかった。限界を超えていたのだ。（${CARE_DATA.numbers['崩れ（第1段の簡易版）:療養の日数'] || 3}日間、依頼に出られない）`
+              : `${careNamesMap[id]}は心身を壊し、しばらく療養することになった。（${CARE_DATA.numbers['崩れ（第1段の簡易版）:療養の日数'] || 3}日間、パーティを離れる）`
+          ),
+          dialogues: [],
+        },
+      ]);
+    }
+
     nextSave.status.condition = spot.cost >= 3500 ? 'great' : spot.cost >= 1000 ? 'good' : 'tired';
     nextSave.status.mood = spot.cost >= 3500 ? 'high' : 'calm';
 
@@ -7380,7 +7680,9 @@ ${combatsText}
 【主人公】${nextSave.profile.name}（二つ名：${nextSave.reputation.epithet.current} / 目的：${nextSave.profile.freeText.lifeGoal} / 専門：${nextSave.profile.freeText.specialtyAndConnections}）
 【仲間】${partySummary}
 【今夜の宿泊地（物語の舞台）】${lodgingDetail}
-【${finishedDay}日目の出来事】${logsText}${encounterNote ? `\n【今夜の出会い】${encounterNote}` : ''}
+【${finishedDay}日目の出来事】${logsText}${encounterNote ? `\n【今夜の出会い】${encounterNote}` : ''}${
+      peerReports.length ? `\n【今夜の仲間たち】${peerReports.map((r) => r.text).join(' ')}` : ''
+    }
 【書き方】
 - 物語の舞台は必ず今夜の宿泊地「${spot.name}」。冒頭でそこに${isCamp ? '野営した' : '泊まった'}ことを示し、その場所ならではの様子（${isCamp ? '焚き火・夜気・周囲の気配' : '部屋・食事・客や主人の様子'}）を描写に織り込む。
 - 昼間の出来事は、宿泊地で振り返る形で語る。別の宿や場所で夜を過ごしたように書かない。
@@ -8037,6 +8339,8 @@ ${combatsText}
           {activeTab === 'adventure' && (
             <div className="space-y-3">
               {/* 物語欄：今の章・目標・新しい出来事・物語の依頼 */}
+              {saveData.party.length > 0 && <CareSignList save={saveData} />}
+
               {!activeQuest && saveData.story && (() => {
                 const story = saveData.story;
                 const ch = storyChapter(story.chapter);
@@ -8218,6 +8522,19 @@ ${combatsText}
                     );
                   })()}
 
+                  {activeQuest.currentStepIndex > 0 && !activeQuest.careTalkUsed && activeMemberIds(saveData).length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const q = activeQuest;
+                        openCareTalk('expedition', null);
+                        setActiveQuest({ ...q, careTalkUsed: true });
+                      }}
+                      className="w-full py-2 rounded-xl bg-slate-800 border border-sky-600/50 text-sky-100 font-extrabold text-[11px]"
+                    >
+                      {careLabel('遠征の合間', '声をかける')}（この依頼で1回）
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleRollStepDice}
@@ -9784,6 +10101,25 @@ ${combatsText}
                 {/* サブタブ①：ステータス＆人物設定 */}
                 {partySubTab === 'status' && (
                   <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-3 text-xs">
+                    {(() => {
+                      const lines = memoLines(saveData.care || { people: {} }, isPlayerSelected ? 'player' : activeUnit.id);
+                      return (
+                        <div className="rounded-xl border border-sky-800/50 bg-sky-950/20 p-2.5 space-y-1">
+                          <div className="text-[10px] font-extrabold text-sky-200">
+                            {isPlayerSelected ? '仲間が気づいた、あなたのこと' : '分かってきたこと'}
+                          </div>
+                          {lines.length === 0 ? (
+                            <p className="text-[10px] text-slate-500">
+                              {isPlayerSelected ? 'まだ誰も、あなたの本当の様子を知らない。' : 'まだよく分からない。向き合ううちに、少しずつ見えてくる。'}
+                            </p>
+                          ) : (
+                            lines.map((l, k) => (
+                              <p key={k} className="text-[11px] text-slate-200 leading-snug">・{l}</p>
+                            ))
+                          )}
+                        </div>
+                      );
+                    })()}
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-start gap-2.5 min-w-0">
                         <Portrait
@@ -10238,6 +10574,21 @@ ${combatsText}
                 </ul>
               </section>
 
+              {/* 支え合い：町の昼（依頼を1件使って、仲間とじっくり過ごす） */}
+              {party.length > 0 && (
+                <section className="bg-slate-900 border border-sky-800/50 rounded-2xl p-3 space-y-2">
+                  <CareSignList save={saveData} compact />
+                  <button
+                    type="button"
+                    disabled={(worldState.missionsToday || 0) >= (worldState.maxMissionsPerDay || 3) || activeMemberIds(saveData).length === 0}
+                    onClick={() => openCareTalk('day', null)}
+                    className="w-full py-2 rounded-xl bg-sky-700 text-slate-50 font-extrabold text-[11px] disabled:opacity-40"
+                  >
+                    仲間とじっくり過ごす（今日の依頼を1件使う）
+                  </button>
+                </section>
+              )}
+
               {/* 宿泊・野営と一日の終わりの物語選択 */}
               <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2.5">
                 <div>
@@ -10483,6 +10834,197 @@ ${combatsText}
       )}
 
       {/* ==================== 画面中央ポップアップウィンドウ（キュー順次表示） ==================== */}
+      {/* 支え合い：夜の過ごし方 */}
+      {careNight && !careTalk && (
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-slate-900 border-2 border-amber-500/60 rounded-2xl p-4 space-y-3 shadow-2xl">
+            {!careNight.done ? (
+              <>
+                <div className="border-b border-slate-800 pb-2">
+                  <div className="text-[10px] font-bold text-amber-400">{careNight.spot.name}</div>
+                  <h3 className="text-sm font-extrabold text-slate-100 mt-0.5">今夜の過ごし方</h3>
+                </div>
+                <CareSignList save={saveData} compact />
+                <div className="grid grid-cols-1 gap-2">
+                  {[
+                    { id: 'talk', label: careLabel('夜の選択肢', '1人に関わる'), sub: '誰か1人とじっくり向き合う' },
+                    { id: 'meal', label: careLabel('夜の選択肢', '皆で食卓を囲む'), sub: '全員の疲れが少しずつ和らぐ' },
+                    { id: 'lean', label: careLabel('夜の選択肢', '頼る'), sub: '仲間があなたを気にかけてくれる' },
+                    { id: 'none', label: 'このまま眠る', sub: '' },
+                  ].map((o) => (
+                    <button
+                      key={o.id}
+                      type="button"
+                      onClick={() => runCareNight(o.id)}
+                      className="text-left px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 hover:border-amber-500/60"
+                    >
+                      <div className="text-xs font-extrabold text-slate-100">{o.label}</div>
+                      {o.sub && <div className="text-[10px] text-slate-400">{o.sub}</div>}
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <>
+                <h3 className="text-sm font-extrabold text-amber-200">{careNight.done.title}</h3>
+                <div className="space-y-1.5 text-xs text-slate-200 leading-relaxed">
+                  {careNight.done.lines.map((l, i) => (
+                    <p key={i}>{l}</p>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const spot = careNight.spot;
+                    setCareNight(null);
+                    proceedLodging(spot);
+                  }}
+                  className="w-full py-2 rounded-xl bg-amber-600 text-slate-950 font-extrabold text-xs"
+                >
+                  眠りにつく
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 支え合い：関わる（相手 → 見立て → 関わり方 → 反応） */}
+      {careTalk && (() => {
+        const names = careNames(saveData);
+        const members = activeMemberIds(saveData);
+        const target = careTalk.targetId;
+        const memberOf = (id) => saveData.party.find((m) => m.id === id);
+        const signOf = (id) => [...(saveData.care?.signs || [])].reverse().find((sg) => sg.personId === id);
+        const modeLabel = { night: '夜のひととき', expedition: '小休止', day: '町での昼下がり' }[careTalk.mode];
+        return (
+          <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="w-full max-w-md bg-slate-900 border-2 border-sky-500/50 rounded-2xl p-4 space-y-3 shadow-2xl max-h-[92vh] overflow-y-auto">
+              <div className="border-b border-slate-800 pb-2 flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-[10px] font-bold text-sky-300">{modeLabel}</div>
+                  <h3 className="text-sm font-extrabold text-slate-100 mt-0.5">
+                    {careTalk.step === 'who' ? '誰と向き合う？' : `${names[target]}と向き合う`}
+                  </h3>
+                </div>
+                {careTalk.step !== 'result' && (
+                  <button
+                    type="button"
+                    onClick={() => (careTalk.step === 'who' ? finishCareTalk() : setCareTalk({ ...careTalk, step: 'who', targetId: null, hyp: null }))}
+                    className="px-2 py-1 rounded bg-slate-800 border border-slate-600 text-[11px] text-slate-200"
+                  >
+                    {careTalk.step === 'who' ? (careTalk.after ? 'やめて眠る' : 'やめる') : '戻る'}
+                  </button>
+                )}
+              </div>
+
+              {careTalk.step === 'who' &&
+                members.map((id) => {
+                  const m = memberOf(id);
+                  const sg = signOf(id);
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setCareTalk({ ...careTalk, step: 'hyp', targetId: id })}
+                      className="w-full flex items-center gap-2 text-left px-2 py-2 rounded-xl bg-slate-950 border border-slate-700 hover:border-sky-500/60"
+                    >
+                      <Portrait src={m?.portrait} name={m?.name} size="sm" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-extrabold text-slate-100">{m?.name}</div>
+                        <div className="text-[10px] text-slate-400 leading-snug">{sg ? sg.text : '今日は特に変わった様子はない。'}</div>
+                      </div>
+                    </button>
+                  );
+                })}
+
+              {careTalk.step === 'hyp' && (
+                <div className="space-y-2">
+                  <div className="text-[11px] text-slate-300">{signOf(target)?.text || `${names[target]}の様子を思い返す。`}</div>
+                  <div className="text-[11px] font-bold text-sky-200">あなたの見立ては？</div>
+                  {CARE_HYPS.map((h) => (
+                    <button
+                      key={h.key}
+                      type="button"
+                      onClick={() => (h.key === 'leave' ? runCareTalk(target, 'leave', 'leave') : setCareTalk({ ...careTalk, step: 'way', hyp: h.key }))}
+                      className="w-full text-left px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 hover:border-sky-500/60 text-xs text-slate-100"
+                    >
+                      {h.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {careTalk.step === 'way' && (
+                <div className="space-y-2">
+                  <div className="text-[11px] text-slate-400">見立て：{CARE_HYPS.find((h) => h.key === careTalk.hyp)?.label}</div>
+                  <div className="text-[11px] font-bold text-sky-200">どう関わる？</div>
+                  {CARE_WAYS.map((w) => (
+                    <button
+                      key={w.key}
+                      type="button"
+                      onClick={() => runCareTalk(target, careTalk.hyp, w.key)}
+                      className="w-full text-left px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 hover:border-sky-500/60 text-xs text-slate-100"
+                    >
+                      {w.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {careTalk.step === 'result' && careTalk.result && (
+                <div className="space-y-2">
+                  <div className="flex items-start gap-2">
+                    <Portrait src={memberOf(target)?.portrait} name={names[target]} size="md" />
+                    <p className="text-xs text-slate-100 leading-relaxed pt-1">{careTalk.result.text}</p>
+                  </div>
+                  {careTalk.result.hint && <p className="text-[11px] text-slate-400 italic">{careTalk.result.hint}</p>}
+                  {careTalk.result.reveal && (
+                    <div className="rounded-lg border border-sky-600/40 bg-sky-950/40 px-2.5 py-1.5 text-[11px] text-sky-100">
+                      人物メモに書き加えた：{careTalk.result.reveal}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={finishCareTalk}
+                    className="w-full py-2 rounded-xl bg-sky-600 text-slate-950 font-extrabold text-xs"
+                  >
+                    {careTalk.after ? '眠りにつく' : '閉じる'}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* 支え合い：仲間の指摘（主人公へ） */}
+      {pendingPoint && !currentPopup && !dicePopup && !liveBattle && !careTalk && !careNight && (() => {
+        const speaker = saveData.party.find((m) => m.id === pendingPoint.speakerId);
+        return (
+          <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="w-full max-w-md bg-slate-900 border-2 border-rose-400/60 rounded-2xl p-4 space-y-3 shadow-2xl">
+              <div className="text-[10px] font-bold text-rose-300">仲間が、あなたの様子に気づいた</div>
+              <div className="flex items-start gap-2">
+                <Portrait src={speaker?.portrait} name={speaker?.name} size="md" />
+                <div className="pt-1">
+                  <div className="text-[10px] font-extrabold text-amber-300">{speaker?.name}</div>
+                  <p className="text-xs text-slate-100 leading-relaxed">「{pendingPoint.text}」</p>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button type="button" onClick={() => answerPoint('accept')} className="py-2 rounded-xl bg-emerald-600 text-slate-950 font-extrabold text-xs">
+                  {careLabel('指摘への返し', '受け入れる')}
+                </button>
+                <button type="button" onClick={() => answerPoint('push')} className="py-2 rounded-xl bg-slate-700 text-slate-100 font-extrabold text-xs">
+                  {careLabel('指摘への返し', '押し切る')}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {currentPopup && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-slate-900 border-2 border-amber-400/80 rounded-2xl p-4 space-y-3 shadow-2xl">

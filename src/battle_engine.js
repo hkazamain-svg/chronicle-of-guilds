@@ -232,7 +232,7 @@ export function startBattle(s, env) {
 export function needsInput(s) {
   if (s.outcome || !s.actorId) return false;
   const u = unitById(s, s.actorId);
-  return Boolean(u && u.side === 'ally' && !s.auto && !u.charge && !u.stunned);
+  return Boolean(u && u.side === 'ally' && !s.auto && !u.charge && !u.stunned && !u.frozen);
 }
 
 export function skillCost(s, u, sk) {
@@ -283,6 +283,13 @@ export function step(s, env, command = null) {
   }
   const u = unitById(s, s.actorId);
   if (u.side === 'ally' && needsInput(s) && !command) return out;
+  if (u.frozen) {
+    u.frozen = false;
+    emit(s, out, { kind: 'status', targetId: u.id, text: `${u.name}は一瞬、体が固まって動けなかった……` });
+    s.keyMoments.push(`${u.name}が限界のあまり動けなくなった`);
+    finishTurn(s, env, u, out);
+    return out;
+  }
   if (u.stunned) {
     emit(s, out, { kind: 'status', targetId: u.id, text: `${u.name}は気絶して動けない！` });
     u.stunned = false;
@@ -322,6 +329,8 @@ function beginNextTurn(s, env, out) {
   s.time = Math.max(s.time, next.next);
   s.actorId = next.id;
   if (next.defending) next.defending = false; // 防御は「次の自分の番まで」
+  // 心身が限界の人は、番が来ても固まることがある
+  next.frozen = Boolean(next.side === 'ally' && next.freezeChance && !next.stunned && !next.charge && rnd(env) < next.freezeChance);
 }
 
 function checkOutcome(s, out) {
@@ -356,7 +365,7 @@ function attackPower(s, env, u, isMagic, mult) {
   const stat = isMagic ? u.attr.int : u.attr.str;
   const daily = (isMagic && s.ctx.dailyBuff === 'magic_boost') || (!isMagic && s.ctx.dailyBuff === 'phys_boost') ? 1.12 : 1;
   const personal = (u.isPlayer ? s.ctx.condPowerMult : 1) * s.fx.allyAttackMult;
-  return stat * mult * (isMagic ? f.rangedMult : f.meleeMult) * daily * personal * effectMult(u, 'atk');
+  return stat * mult * (isMagic ? f.rangedMult : f.meleeMult) * daily * personal * effectMult(u, 'atk') * (u.careAtk || 1);
 }
 
 function enemyDefense(target, isMagic) {
@@ -758,7 +767,8 @@ function enemyAct(s, env, e, out) {
   }
 }
 
-function damageAlly(s, env, u, dmg, out) {
+function damageAlly(s, env, u, rawDmg, out) {
+  const dmg = Math.max(1, Math.round(rawDmg * (u.careDmg || 1)));
   u.hp = Math.max(0, u.hp - dmg);
   if (u.isPlayer) s.tracker.damageTaken = (s.tracker.damageTaken || 0) + dmg;
   emit(s, out, { kind: 'damage', targetId: u.id, amount: dmg, text: `${u.name}に${dmg}のダメージ！` });

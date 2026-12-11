@@ -34,3 +34,14 @@ npm run build
 
 戦闘の計算は `src/battle_engine.js`（画面を持たない部品）、仕様は `design/battle_spec.md`。
 戦闘画面だけを仮データで試すときは `index.html?demo=battle` を開く。
+
+## 支え合い（チームケア）
+
+`design/care_draft.xlsx`（兆候・反応・指摘などの文例と数値）を編集したら、次でゲーム用のデータを作り直す。
+
+```sh
+python3 scripts/import_care.py    # src/care.generated.json を生成
+npm run build
+```
+
+計算は `src/care_engine.js`（画面を持たない部品）、仕様は `design/care_spec.md`。
