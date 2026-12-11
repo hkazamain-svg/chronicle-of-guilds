@@ -1,0 +1,1261 @@
+{
+ "signs": [
+  {
+   "id": "S-01",
+   "text": "{名前}の口数が少ない。",
+   "causes": [
+    "e",
+    "r",
+    "w",
+    "none"
+   ],
+   "vents": [
+    "say",
+    "hide"
+   ],
+   "stage": 1,
+   "specific": false
+  },
+  {
+   "id": "S-02",
+   "text": "{名前}は食事を半分残した。",
+   "causes": [
+    "e",
+    "r"
+   ],
+   "vents": [
+    "say",
+    "hide",
+    "lash"
+   ],
+   "stage": 1,
+   "specific": false
+  },
+  {
+   "id": "S-03",
+   "text": "{名前}が一人で遅くまで起きている。",
+   "causes": [
+    "r",
+    "w",
+    "none"
+   ],
+   "vents": [
+    "say",
+    "hide"
+   ],
+   "stage": 1,
+   "specific": false
+  },
+  {
+   "id": "S-04",
+   "text": "{名前}の返事がそっけない。",
+   "causes": [
+    "e",
+    "r",
+    "none"
+   ],
+   "vents": [
+    "hide",
+    "lash"
+   ],
+   "stage": 1,
+   "specific": false
+  },
+  {
+   "id": "S-05",
+   "text": "{名前}は武具の手入れを何度も繰り返している。",
+   "causes": [
+    "r",
+    "w",
+    "none"
+   ],
+   "vents": [
+    "hide"
+   ],
+   "stage": 1,
+   "specific": false
+  },
+  {
+   "id": "S-06",
+   "text": "{名前}が窓の外をぼんやり眺めている。",
+   "causes": [
+    "e",
+    "w",
+    "none"
+   ],
+   "vents": [
+    "say",
+    "hide",
+    "lash"
+   ],
+   "stage": 1,
+   "specific": false
+  },
+  {
+   "id": "S-07",
+   "text": "今日は{名前}の笑い声を聞いていない。",
+   "causes": [
+    "e",
+    "r",
+    "w"
+   ],
+   "vents": [
+    "say",
+    "hide"
+   ],
+   "stage": 1,
+   "specific": false
+  },
+  {
+   "id": "S-08",
+   "text": "{名前}がいつもより早く寝床に入った。",
+   "causes": [
+    "e",
+    "none"
+   ],
+   "vents": [
+    "say",
+    "hide",
+    "lash"
+   ],
+   "stage": 1,
+   "specific": false
+  },
+  {
+   "id": "S-09",
+   "text": "{名前}が地図を何度も見返している。",
+   "causes": [
+    "w",
+    "none"
+   ],
+   "vents": [
+    "say",
+    "hide"
+   ],
+   "stage": 1,
+   "specific": false
+  },
+  {
+   "id": "S-10",
+   "text": "{名前}は「平気だ」と言った。少し早すぎる返事だった。",
+   "causes": [
+    "e",
+    "r",
+    "w"
+   ],
+   "vents": [
+    "hide"
+   ],
+   "stage": 1,
+   "specific": false
+  },
+  {
+   "id": "S-11",
+   "text": "{名前}が小さなことで声を荒らげた。",
+   "causes": [
+    "e",
+    "r"
+   ],
+   "vents": [
+    "lash"
+   ],
+   "stage": 1,
+   "specific": false
+  },
+  {
+   "id": "S-12",
+   "text": "{名前}は仲間の冗談に笑わなかった。",
+   "causes": [
+    "r",
+    "w"
+   ],
+   "vents": [
+    "say",
+    "hide",
+    "lash"
+   ],
+   "stage": 1,
+   "specific": false
+  },
+  {
+   "id": "S-13",
+   "text": "{名前}は肩を何度も回している。",
+   "causes": [
+    "e",
+    "none"
+   ],
+   "vents": [
+    "say",
+    "hide",
+    "lash"
+   ],
+   "stage": 1,
+   "specific": false
+  },
+  {
+   "id": "S-14",
+   "text": "{名前}は「疲れた」とこぼした。",
+   "causes": [
+    "e",
+    "r"
+   ],
+   "vents": [
+    "say"
+   ],
+   "stage": 1,
+   "specific": false
+  },
+  {
+   "id": "S-15",
+   "text": "{名前}は今日の失敗の話を、何度も蒸し返す。",
+   "causes": [
+    "r",
+    "w"
+   ],
+   "vents": [
+    "say",
+    "lash"
+   ],
+   "stage": 1,
+   "specific": false
+  },
+  {
+   "id": "S-16",
+   "text": "{名前}は誰とも目を合わせずに食事を終えた。",
+   "causes": [
+    "r",
+    "w"
+   ],
+   "vents": [
+    "hide",
+    "lash"
+   ],
+   "stage": 1,
+   "specific": false
+  },
+  {
+   "id": "S-17",
+   "text": "{名前}は焚き火の前で、何も言わずに座っている。",
+   "causes": [
+    "e",
+    "r",
+    "w",
+    "none"
+   ],
+   "vents": [
+    "say",
+    "hide",
+    "lash"
+   ],
+   "stage": 1,
+   "specific": false
+  },
+  {
+   "id": "S-18",
+   "text": "{名前}が珍しく酒を重ねている。",
+   "causes": [
+    "r",
+    "w"
+   ],
+   "vents": [
+    "say",
+    "lash"
+   ],
+   "stage": 1,
+   "specific": false
+  },
+  {
+   "id": "S-19",
+   "text": "{名前}は「先に行ってくれ」と、一人で後ろを歩きたがった。",
+   "causes": [
+    "e",
+    "r"
+   ],
+   "vents": [
+    "hide"
+   ],
+   "stage": 1,
+   "specific": false
+  },
+  {
+   "id": "S-20",
+   "text": "{名前}が頼まれる前から、黙々と雑用を片付けている。",
+   "causes": [
+    "w",
+    "none"
+   ],
+   "vents": [
+    "hide"
+   ],
+   "stage": 1,
+   "specific": false
+  },
+  {
+   "id": "S-21",
+   "text": "{名前}がやけに陽気にふるまっている。どこか無理がある。",
+   "causes": [
+    "r",
+    "w"
+   ],
+   "vents": [
+    "hide"
+   ],
+   "stage": 1,
+   "specific": false
+  },
+  {
+   "id": "S-22",
+   "text": "{名前}は今日、一度も自分から話しかけてこなかった。",
+   "causes": [
+    "e",
+    "r",
+    "w"
+   ],
+   "vents": [
+    "hide"
+   ],
+   "stage": 1,
+   "specific": false
+  },
+  {
+   "id": "S-23",
+   "text": "{名前}が物に当たっていた。",
+   "causes": [
+    "r"
+   ],
+   "vents": [
+    "lash"
+   ],
+   "stage": 2,
+   "specific": false
+  },
+  {
+   "id": "S-24",
+   "text": "歩くとき、{名前}は少し足を引きずっていた。",
+   "causes": [
+    "e"
+   ],
+   "vents": [
+    "say",
+    "hide",
+    "lash"
+   ],
+   "stage": 2,
+   "specific": false
+  },
+  {
+   "id": "S-25",
+   "text": "{名前}の目の下に、濃い隈ができている。",
+   "causes": [
+    "e"
+   ],
+   "vents": [
+    "say",
+    "hide",
+    "lash"
+   ],
+   "stage": 2,
+   "specific": true
+  },
+  {
+   "id": "S-26",
+   "text": "{名前}の手が、杯を持つときにかすかに震えていた。",
+   "causes": [
+    "e",
+    "w"
+   ],
+   "vents": [
+    "hide"
+   ],
+   "stage": 2,
+   "specific": false
+  },
+  {
+   "id": "S-27",
+   "text": "{名前}は判定役を頼まれると、目をそらした。",
+   "causes": [
+    "w"
+   ],
+   "vents": [
+    "say",
+    "hide"
+   ],
+   "stage": 2,
+   "specific": true
+  },
+  {
+   "id": "S-28",
+   "text": "{名前}が「次は大丈夫」と、自分に言い聞かせるようにつぶやいていた。",
+   "causes": [
+    "w"
+   ],
+   "vents": [
+    "say",
+    "hide"
+   ],
+   "stage": 2,
+   "specific": true
+  },
+  {
+   "id": "S-29",
+   "text": "{名前}は仲間の失敗に、いつもより厳しかった。",
+   "causes": [
+    "r"
+   ],
+   "vents": [
+    "lash"
+   ],
+   "stage": 2,
+   "specific": true
+  },
+  {
+   "id": "S-30",
+   "text": "{名前}は武器を握ったまま眠り込んでいた。",
+   "causes": [
+    "e"
+   ],
+   "vents": [
+    "say",
+    "hide",
+    "lash"
+   ],
+   "stage": 2,
+   "specific": true
+  },
+  {
+   "id": "S-31",
+   "text": "{名前}は「足手まといなら置いていけ」と言った。",
+   "causes": [
+    "w"
+   ],
+   "vents": [
+    "say",
+    "lash"
+   ],
+   "stage": 2,
+   "specific": true
+  },
+  {
+   "id": "S-32",
+   "text": "{名前}は戦いの最中、一瞬動きが止まった。",
+   "causes": [
+    "e",
+    "w"
+   ],
+   "vents": [
+    "say",
+    "hide",
+    "lash"
+   ],
+   "stage": 2,
+   "specific": false
+  },
+  {
+   "id": "S-33",
+   "text": "{名前}は重い腕で荷を持ち上げ、顔をしかめた。体を限界まで使っているようだ。",
+   "causes": [
+    "e"
+   ],
+   "vents": [
+    "say",
+    "hide",
+    "lash"
+   ],
+   "stage": 1,
+   "specific": true
+  },
+  {
+   "id": "S-34",
+   "text": "{名前}は小さな物音にも苛立っている。心に余裕がないのが分かる。",
+   "causes": [
+    "r"
+   ],
+   "vents": [
+    "say",
+    "hide",
+    "lash"
+   ],
+   "stage": 1,
+   "specific": true
+  },
+  {
+   "id": "S-35",
+   "text": "{名前}は、あの失敗をまだ自分のせいだと思っているようだ。",
+   "causes": [
+    "w"
+   ],
+   "vents": [
+    "say",
+    "hide",
+    "lash"
+   ],
+   "stage": 1,
+   "specific": true
+  },
+  {
+   "id": "S-36",
+   "text": "{名前}は朝、なかなか起き上がれなかった。",
+   "causes": [
+    "e"
+   ],
+   "vents": [
+    "say",
+    "hide",
+    "lash"
+   ],
+   "stage": 3,
+   "specific": true
+  },
+  {
+   "id": "S-37",
+   "text": "{名前}は「もう、何のために戦っているのか分からない」と漏らした。",
+   "causes": [
+    "r",
+    "w"
+   ],
+   "vents": [
+    "say"
+   ],
+   "stage": 3,
+   "specific": true
+  },
+  {
+   "id": "S-38",
+   "text": "{名前}は荷物をまとめかけていた。",
+   "causes": [
+    "r",
+    "w"
+   ],
+   "vents": [
+    "hide",
+    "lash"
+   ],
+   "stage": 3,
+   "specific": false
+  },
+  {
+   "id": "S-39",
+   "text": "{名前}は仲間に怒鳴った後、黙って宿を出ていった。",
+   "causes": [
+    "r"
+   ],
+   "vents": [
+    "lash"
+   ],
+   "stage": 3,
+   "specific": true
+  },
+  {
+   "id": "S-40",
+   "text": "{名前}は笑ったまま、ふいに涙をこぼした。",
+   "causes": [
+    "e",
+    "r",
+    "w"
+   ],
+   "vents": [
+    "hide"
+   ],
+   "stage": 3,
+   "specific": false
+  },
+  {
+   "id": "S-41",
+   "text": "{名前}は一人で本を読みふけっている。",
+   "causes": [
+    "w",
+    "none"
+   ],
+   "vents": [
+    "say",
+    "hide",
+    "lash"
+   ],
+   "stage": 0,
+   "specific": false
+  },
+  {
+   "id": "S-42",
+   "text": "{名前}は遠くの山を、物思いにふけるように見ていた。",
+   "causes": [
+    "w",
+    "none"
+   ],
+   "vents": [
+    "say",
+    "hide",
+    "lash"
+   ],
+   "stage": 0,
+   "specific": false
+  },
+  {
+   "id": "S-43",
+   "text": "{名前}は黙って靴を繕っている。",
+   "causes": [
+    "e",
+    "none"
+   ],
+   "vents": [
+    "say",
+    "hide",
+    "lash"
+   ],
+   "stage": 0,
+   "specific": false
+  }
+ ],
+ "selfTalk": [
+  {
+   "stage": 0,
+   "text": "調子は悪くない。"
+  },
+  {
+   "stage": 1,
+   "text": "まだやれる。"
+  },
+  {
+   "stage": 1,
+   "text": "少し疲れたが、問題ない。"
+  },
+  {
+   "stage": 2,
+   "text": "大丈夫だ。……大丈夫なはずだ。"
+  },
+  {
+   "stage": 2,
+   "text": "まだやれる。やらなければ。"
+  },
+  {
+   "stage": 3,
+   "text": "大丈夫。大丈夫だ。"
+  }
+ ],
+ "points": [
+  {
+   "id": "P-01",
+   "about": "player",
+   "vent": "say",
+   "cause": "e",
+   "text": "{主人公}、顔色が悪いよ。今日はもう休もう。"
+  },
+  {
+   "id": "P-02",
+   "about": "player",
+   "vent": "say",
+   "cause": "r",
+   "text": "最近、ずっと眉間にしわが寄ってる。……何か抱えてない？"
+  },
+  {
+   "id": "P-03",
+   "about": "player",
+   "vent": "say",
+   "cause": "w",
+   "text": "さっきから同じ地図を見てる。迷ってるなら、一緒に考えよう。"
+  },
+  {
+   "id": "P-04",
+   "about": "player",
+   "vent": "hide",
+   "cause": "e",
+   "text": "……手、震えてるぞ。"
+  },
+  {
+   "id": "P-05",
+   "about": "player",
+   "vent": "hide",
+   "cause": "r",
+   "text": "……少し、外の空気を吸ってきたらどうだ。"
+  },
+  {
+   "id": "P-06",
+   "about": "player",
+   "vent": "hide",
+   "cause": "w",
+   "text": "……あんたのせいじゃない。"
+  },
+  {
+   "id": "P-07",
+   "about": "player",
+   "vent": "lash",
+   "cause": "e",
+   "text": "フラフラじゃねえか。そんな足で前に出られても迷惑だ。休め。"
+  },
+  {
+   "id": "P-08",
+   "about": "player",
+   "vent": "lash",
+   "cause": "r",
+   "text": "最近のあんた、ピリピリしすぎだ。こっちまで息が詰まる。"
+  },
+  {
+   "id": "P-09",
+   "about": "player",
+   "vent": "lash",
+   "cause": "w",
+   "text": "らしくねえな。……今日は休んどけ。"
+  },
+  {
+   "id": "P-10",
+   "about": "member",
+   "vent": "say",
+   "cause": null,
+   "text": "{B}の様子、少し気にかけてあげて。ずっと黙ってる。"
+  },
+  {
+   "id": "P-11",
+   "about": "member",
+   "vent": "hide",
+   "cause": null,
+   "text": "……{B}のこと、見てやってくれ。"
+  },
+  {
+   "id": "P-12",
+   "about": "member",
+   "vent": "lash",
+   "cause": null,
+   "text": "{B}のやつ、最近おかしいぞ。あんたが何とかしろよ。"
+  }
+ ],
+ "pointReplies": [
+  {
+   "choice": "accept",
+   "who": "player",
+   "vent": null,
+   "text": "……そうだな。今日はここまでにしよう。"
+  },
+  {
+   "choice": "accept",
+   "who": "member",
+   "vent": "say",
+   "text": "よかった。……ちゃんと休んでね。"
+  },
+  {
+   "choice": "accept",
+   "who": "member",
+   "vent": "hide",
+   "text": "（{A}は小さくうなずき、黙って火の番を代わった）"
+  },
+  {
+   "choice": "accept",
+   "who": "member",
+   "vent": "lash",
+   "text": "最初からそう言えばいいんだよ。"
+  },
+  {
+   "choice": "push",
+   "who": "player",
+   "vent": null,
+   "text": "大丈夫だ。先へ進もう。"
+  },
+  {
+   "choice": "push",
+   "who": "member",
+   "vent": "say",
+   "text": "……わかった。でも、無理だけはしないで。"
+  },
+  {
+   "choice": "push",
+   "who": "member",
+   "vent": "hide",
+   "text": "（{A}は何か言いかけて、口を閉じた）"
+  },
+  {
+   "choice": "push",
+   "who": "member",
+   "vent": "lash",
+   "text": "……勝手にしろ。"
+  }
+ ],
+ "reactions": [
+  {
+   "result": "deep",
+   "vent": "say",
+   "text": "{名前}は少し笑って、「ありがとう。……聞いてもらえて楽になった」と言った。"
+  },
+  {
+   "result": "deep",
+   "vent": "hide",
+   "text": "{名前}は何も言わなかったが、肩の力がふっと抜けたのが分かった。"
+  },
+  {
+   "result": "deep",
+   "vent": "lash",
+   "text": "{名前}は「……余計なお世話だ」と言いながら、差し出した茶を最後まで飲み干した。"
+  },
+  {
+   "result": "good",
+   "vent": "say",
+   "text": "{名前}は「うん、ちょっとましになった」とうなずいた。"
+  },
+  {
+   "result": "good",
+   "vent": "hide",
+   "text": "{名前}は小さくうなずいた。"
+  },
+  {
+   "result": "good",
+   "vent": "lash",
+   "text": "{名前}は鼻を鳴らしたが、さっきより表情が柔らかい。"
+  },
+  {
+   "result": "little",
+   "vent": "say",
+   "text": "{名前}は「気をつかわせてごめん」と言った。まだ何か引っかかっているようだ。"
+  },
+  {
+   "result": "little",
+   "vent": "hide",
+   "text": "{名前}は礼を言ったが、目はどこか遠くを見ていた。"
+  },
+  {
+   "result": "little",
+   "vent": "lash",
+   "text": "{名前}は「……ああ」とだけ答えた。"
+  },
+  {
+   "result": "miss",
+   "vent": "say",
+   "text": "{名前}は困ったように笑った。「そういうことじゃないんだ」"
+  },
+  {
+   "result": "miss",
+   "vent": "hide",
+   "text": "{名前}は首を振って、話を切り上げた。"
+  },
+  {
+   "result": "miss",
+   "vent": "lash",
+   "text": "{名前}は「放っておいてくれ」と背を向けた。"
+  },
+  {
+   "result": "leaveOk",
+   "vent": null,
+   "text": "{名前}は一人の時間を過ごし、翌朝は少しすっきりした顔をしていた。"
+  },
+  {
+   "result": "leaveBad",
+   "vent": null,
+   "text": "誰にも声をかけられないまま、{名前}は夜更けまで眠れずにいたようだ。"
+  }
+ ],
+ "hints": {
+  "e": "{名前}は話すより、ただ横になりたそうだった。",
+  "r": "{名前}は何かに苛立っている。疲れとは違うようだ。",
+  "w": "{名前}は自分を責めているように見えた。"
+ },
+ "relSigns": [
+  {
+   "kind": "grow",
+   "text": "{A}と{B}が、焚き火の横で遅くまで話していた。"
+  },
+  {
+   "kind": "grow",
+   "text": "{A}が{B}の分まで荷物を持っていた。"
+  },
+  {
+   "kind": "grow",
+   "text": "戦いのあと、{A}は真っ先に{B}の様子を見に行った。"
+  },
+  {
+   "kind": "grow",
+   "text": "{A}と{B}が、同じ冗談で笑っている。"
+  },
+  {
+   "kind": "sour",
+   "text": "{A}は{B}の話になると黙る。"
+  },
+  {
+   "kind": "sour",
+   "text": "{A}と{B}が目を合わせない。"
+  },
+  {
+   "kind": "sour",
+   "text": "{A}が{B}の段取りに小さく舌打ちした。"
+  },
+  {
+   "kind": "sour",
+   "text": "{A}は{B}の隣を避けて座った。"
+  },
+  {
+   "kind": "careOk",
+   "text": "昨夜、{A}が{B}の話を聞いていたらしい。{B}の顔つきが少し明るい。"
+  },
+  {
+   "kind": "careOk",
+   "text": "{A}が{B}に温かいスープを作っていた。"
+  },
+  {
+   "kind": "careOk",
+   "text": "{A}は何も言わず、{B}の隣で火の番をしていた。"
+  },
+  {
+   "kind": "careMiss",
+   "text": "{A}は{B}を励まそうとしたが、うまく伝わらなかったようだ。"
+  },
+  {
+   "kind": "careMiss",
+   "text": "{A}が{B}の世話を焼こうとして、かえって機嫌を損ねていた。"
+  }
+ ],
+ "styles": [
+  {
+   "name": "お節介焼き",
+   "ways": {
+    "listen": 15.0,
+    "help": 40.0,
+    "advise": 10.0,
+    "praise": 30.0,
+    "leave": 5.0
+   },
+   "keywords": [
+    "面倒見",
+    "世話",
+    "お節介",
+    "優しい",
+    "情に厚い",
+    "人懐っこい"
+   ],
+   "roles": "治癒神官",
+   "line": "「ほら、これ食べて。話はそれからね」"
+  },
+  {
+   "name": "寡黙に寄り添う",
+   "ways": {
+    "listen": 40.0,
+    "help": 15.0,
+    "advise": 5.0,
+    "praise": 5.0,
+    "leave": 35.0
+   },
+   "keywords": [
+    "無口",
+    "寡黙",
+    "口数",
+    "静か",
+    "無骨",
+    "義理堅い"
+   ],
+   "roles": "重装盾兵",
+   "line": "（何も言わず、隣に腰を下ろした）"
+  },
+  {
+   "name": "理屈で助ける",
+   "ways": {
+    "listen": 10.0,
+    "help": 15.0,
+    "advise": 50.0,
+    "praise": 15.0,
+    "leave": 10.0
+   },
+   "keywords": [
+    "理屈",
+    "冷静",
+    "計算",
+    "知識",
+    "学者",
+    "金勘定",
+    "観察"
+   ],
+   "roles": "斥候弓手・魔導士",
+   "line": "「原因を順番に考えよう。手はあるはずだ」"
+  },
+  {
+   "name": "励まし屋",
+   "ways": {
+    "listen": 20.0,
+    "help": 10.0,
+    "advise": 10.0,
+    "praise": 45.0,
+    "leave": 15.0
+   },
+   "keywords": [
+    "陽気",
+    "明るい",
+    "お調子者",
+    "酒好き",
+    "楽しみ"
+   ],
+   "roles": "遊撃剣士・付与術師",
+   "line": "「今日のあんた、悪くなかったよ。胸を張りな」"
+  }
+ ],
+ "clumsyKeywords": [
+  "不器用",
+  "頑固",
+  "生真面目",
+  "苦労性"
+ ],
+ "memo": {
+  "support:listen": "話を聞いてもらうと落ち着くようだ。",
+  "support:help": "言葉より、実際に手を貸されるほうが助かるらしい。",
+  "support:advise": "迷っているときは、道筋を一緒に考えると前を向ける。",
+  "support:praise": "褒められると照れて黙るが、確かに力になっている。",
+  "vent:say": "つらいときは、わりと素直に口にする。",
+  "vent:hide": "疲れや悩みを隠すところがある。「平気だ」は当てにならない。",
+  "vent:lash": "余裕がなくなると、言葉がきつくなる。",
+  "sens:failure": "失敗をいつまでも引きずる。",
+  "sens:isolation": "一人にされるのがこたえるようだ。",
+  "sens:burden": "大事な役目を任されると、思い詰めやすい。",
+  "sens:violence": "激しい戦いのあとは、しばらく体が強張っている。",
+  "sens:loss": "仲間が傷つくと、自分のことのように落ち込む。"
+ },
+ "labels": [
+  {
+   "scene": "見立て",
+   "key": "疲れている",
+   "text": "疲れているのだと思う"
+  },
+  {
+   "scene": "見立て",
+   "key": "余裕がない",
+   "text": "何かに追い詰められているのだと思う"
+  },
+  {
+   "scene": "見立て",
+   "key": "自信をなくしている",
+   "text": "自分を責めているのだと思う"
+  },
+  {
+   "scene": "見立て",
+   "key": "そっとしておく",
+   "text": "今は一人にしておくのがいいと思う"
+  },
+  {
+   "scene": "関わり方",
+   "key": "受け止める",
+   "text": "話を聞く"
+  },
+  {
+   "scene": "関わり方",
+   "key": "手を貸す",
+   "text": "代わりに引き受ける・手当てをする"
+  },
+  {
+   "scene": "関わり方",
+   "key": "知恵を貸す",
+   "text": "一緒に考える"
+  },
+  {
+   "scene": "関わり方",
+   "key": "認める",
+   "text": "今日の働きを認める"
+  },
+  {
+   "scene": "夜の選択肢",
+   "key": "1人に関わる",
+   "text": "誰かと過ごす"
+  },
+  {
+   "scene": "夜の選択肢",
+   "key": "皆で食卓を囲む",
+   "text": "皆で食卓を囲む"
+  },
+  {
+   "scene": "夜の選択肢",
+   "key": "頼る",
+   "text": "今夜は皆に任せて休む"
+  },
+  {
+   "scene": "遠征の合間",
+   "key": "声をかける",
+   "text": "小休止で声をかける"
+  },
+  {
+   "scene": "町の昼",
+   "key": "じっくり過ごす",
+   "text": "今日は○○と過ごす（依頼を1件使う）"
+  },
+  {
+   "scene": "指摘への返し",
+   "key": "受け入れる",
+   "text": "言われたとおり休む"
+  },
+  {
+   "scene": "指摘への返し",
+   "key": "押し切る",
+   "text": "大丈夫だと言って進む"
+  }
+ ],
+ "events": {
+  "battle": {
+   "tags": [
+    "violence"
+   ],
+   "e": 2.0,
+   "r": 0.5,
+   "w": 0.0
+  },
+  "lowHp": {
+   "tags": [
+    "violence"
+   ],
+   "e": 3.0,
+   "r": 0.0,
+   "w": 2.0
+  },
+  "fainted": {
+   "tags": [
+    "violence",
+    "failure"
+   ],
+   "e": 5.0,
+   "r": 2.0,
+   "w": 5.0
+  },
+  "sawFall": {
+   "tags": [
+    "loss"
+   ],
+   "e": 0.0,
+   "r": 2.0,
+   "w": 1.0
+  },
+  "missionFail": {
+   "tags": [
+    "failure"
+   ],
+   "e": 2.0,
+   "r": 4.0,
+   "w": 5.0
+  },
+  "diceFail": {
+   "tags": [
+    "burden"
+   ],
+   "e": 0.0,
+   "r": 2.0,
+   "w": 4.0
+  },
+  "fullDay": {
+   "tags": [],
+   "e": 3.0,
+   "r": 1.0,
+   "w": 0.0
+  },
+  "camp": {
+   "tags": [],
+   "e": 3.0,
+   "r": 0.0,
+   "w": 0.0
+  },
+  "leaderMission": {
+   "tags": [
+    "burden"
+   ],
+   "e": 0.5,
+   "r": 0.5,
+   "w": 0.0
+  },
+  "caregiver": {
+   "tags": [],
+   "e": 0.0,
+   "r": 1.0,
+   "w": 0.0
+  },
+  "isolation": {
+   "tags": [
+    "isolation"
+   ],
+   "e": 0.0,
+   "r": 5.0,
+   "w": 3.0
+  },
+  "sleep": {
+   "tags": [],
+   "e": -18.0,
+   "r": -7.0,
+   "w": -6.0
+  },
+  "restDay": {
+   "tags": [],
+   "e": -35.0,
+   "r": -12.0,
+   "w": -8.0
+  }
+ },
+ "effects": [
+  {
+   "hyp": "当たり",
+   "way": "合う",
+   "result": "深く効く",
+   "cause": -25.0,
+   "r": 0.0,
+   "u": 6.0,
+   "t": 3.0,
+   "g": 0.0
+  },
+  {
+   "hyp": "当たり",
+   "way": "合わない",
+   "result": "効く",
+   "cause": -12.0,
+   "r": 0.0,
+   "u": 4.0,
+   "t": 0.0,
+   "g": 0.0
+  },
+  {
+   "hyp": "外れ",
+   "way": "合う",
+   "result": "少し効く",
+   "cause": -6.0,
+   "r": 0.0,
+   "u": 3.0,
+   "t": 0.0,
+   "g": 0.0
+  },
+  {
+   "hyp": "外れ",
+   "way": "合わない",
+   "result": "空回り",
+   "cause": 0.0,
+   "r": 4.0,
+   "u": 2.0,
+   "t": 0.0,
+   "g": 1.0
+  },
+  {
+   "hyp": "そっとしておく（相手が落ち着き〜張りつめ）",
+   "way": "—",
+   "result": "効いた",
+   "cause": 0.0,
+   "r": -4.0,
+   "u": 1.0,
+   "t": 0.0,
+   "g": 0.0
+  },
+  {
+   "hyp": "そっとしておく（相手が限界以上）",
+   "way": "—",
+   "result": "逆効果",
+   "cause": 0.0,
+   "r": 4.0,
+   "u": 0.0,
+   "t": 0.0,
+   "g": 0.0
+  }
+ ],
+ "numbers": {
+  "段階:張りつめになる値": 40,
+  "段階:限界になる値": 70,
+  "段階:崩れの淵になる値": 90,
+  "段階:崩れの淵が何晩続くと崩れるか": 3,
+  "崩れ（第1段の簡易版）:療養の日数": 3,
+  "兆候:気づく基本の確率": 50,
+  "兆候:「隠す」人の見えやすさ": 50,
+  "兆候:具体的な文が出る最大の確率": 85,
+  "兆候:1日に見える兆候の最大数": 3,
+  "見立て（仲間同士）:当たる確率の基本": 30,
+  "自律ケア:1晩に起きる仲間同士の支え合いの最大数": 2,
+  "理解度:一緒に依頼に出たとき": 0.15,
+  "空気:はじめの値": 30,
+  "空気:指摘を受け入れる": 5,
+  "空気:押し切る": -5,
+  "空気:頼る（任せて休む）": 5,
+  "戦闘:張りつめ：攻撃／受けるダメージ": 5,
+  "戦闘:限界：速さ": -15,
+  "戦闘:限界：番が来ても固まる確率": 10,
+  "ダイス:張りつめ／限界／崩れの淵の補正": "−1／−2／−3"
+ }
+}
