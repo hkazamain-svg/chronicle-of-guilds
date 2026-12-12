@@ -18,6 +18,9 @@ export const LEAD_RULES = {
     rest: num('頻度:休息：1人あたり', 25) / 100,
     morning: num('頻度:朝の無駄遣い（楽天家の裏）：1人あたり', 8) / 100,
   },
+  battleSecond: num('頻度:戦闘：同じ人が2回目を出す確率', 35) / 100,
+  carryTurns: num('頻度:戦闘：条件付きの裏（支援を拒む・怪我を隠す）が条件待ちで持ち越す番の数', 2),
+  fallback: { 'B-5': 'B-8', 'B-6': 'B-9' },
   defiantDays: num('反発:反発したあと裏に出やすくなる日数', 3),
   cockyDays: 2,
   masteredPower: 1.2,
@@ -208,7 +211,7 @@ export function feedback(care, id, m, response, { day = 0, observers = [], names
     result,
     grew,
     awareUp: afterAware > beforeAware ? LEAD.awareness[afterAware].memo[traitId] : null,
-    playerLine: fillText(LEAD.responseLines.player[response] || '', names),
+    playerLine: fillText(LEAD.responseLines.player[response]?.[m.scene] || LEAD.responseLines.player[response]?.default || Object.values(LEAD.responseLines.player[response] || {})[0] || '', names),
     memberLine: fillText(LEAD.responseLines.result[result]?.[vent] || '', names),
   };
 }

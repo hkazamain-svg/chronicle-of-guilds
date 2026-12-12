@@ -73,9 +73,9 @@ def main():
     lines = {'player': {}, 'result': {}}
     for r in rows(wb['台詞']):
         k = cell(r['対処／結果'])
-        who = cell(r['誰の台詞（結果は本人の弱音の出し方）'])
+        who = cell(r['場面（主人公の台詞）／弱音の出し方（本人の台詞）'])
         if k in RESP:
-            lines['player'][RESP[k]] = cell(r['台詞'])
+            lines['player'].setdefault(RESP[k], {})[SCENE.get(who, 'default')] = cell(r['台詞'])
         elif k in RESULT:
             lines['result'].setdefault(RESULT[k], {})[VENT[who]] = cell(r['台詞'])
     out['responseLines'] = lines

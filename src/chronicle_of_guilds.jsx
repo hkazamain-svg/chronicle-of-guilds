@@ -601,7 +601,7 @@ const AI_TIMEOUT_MS = 90000; // 夜の物語など長文の上限
 const AI_LIST_TIMEOUT_MS = 20000; // モデル一覧の取得
 const AI_SHORT_TIMEOUT_MS = 30000; // 接続テスト・会話劇など短い生成
 // 画面に表示する版。ブラウザが古い版を表示していないか確認するために使う
-const APP_BUILD = '2026-12-12 #31';
+const APP_BUILD = '2026-12-12 #32';
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
@@ -4920,10 +4920,22 @@ function createMissionBattle(saveData, enemySpec, isBoss) {
         ['G-1', 'G-2'].forEach((g) => (lead.goodTexts[g] = { narration: GOOD_BY_ID[g].narration, line: GOOD_BY_ID[g].line }));
         lead.goodCover = goodChance(care, a.id);
         lead.goodSupport = goodChance(care, a.id);
-        const m = rollManifest(care, a.id, 'battle', { day, bossFight: isBoss });
-        if (m) {
+        // その戦いで特性が出る番を決める（1回目は1〜2番目、2回目は3〜4番目）
+        const toPlan = (m, atTurn) => {
           const t = manifestTexts(care, a.id, m, { 名前: a.name });
-          lead.plan = { id: m.id, side: m.side, traitId: m.traitId, atTurn: 1 + Math.floor(Math.random() * 3), narration: t.narration, line: t.line, power: m.power };
+          const plan = { id: m.id, side: m.side, traitId: m.traitId, atTurn, narration: t.narration, line: t.line, power: m.power, carry: LEAD_RULES.carryTurns };
+          const fb = LEAD_RULES.fallback[m.id] && MANIFEST_BY_ID[LEAD_RULES.fallback[m.id]];
+          if (fb) {
+            const ft = manifestTexts(care, a.id, fb, { 名前: a.name });
+            plan.fallback = { id: fb.id, traitId: fb.traitId, side: fb.side, power: fb.power, narration: ft.narration, line: ft.line };
+          }
+          return plan;
+        };
+        const first = rollManifest(care, a.id, 'battle', { day, bossFight: isBoss });
+        if (first) {
+          lead.plans = [toPlan(first, 1 + Math.floor(Math.random() * 2))];
+          const second = Math.random() < LEAD_RULES.battleSecond ? rollManifest(care, a.id, 'battle', { day, bossFight: isBoss, rate: 1 }) : null;
+          if (second) lead.plans.push(toPlan(second, 3 + Math.floor(Math.random() * 2)));
         }
         if (p.lead.hiddenInjury) a.hp = Math.max(1, Math.round(a.hp * 0.7)); // 隠していた怪我
         a.lead = lead;

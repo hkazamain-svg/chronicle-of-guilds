@@ -336,8 +336,13 @@ function leadOverride(s, env, u, cmd, out) {
     }
   }
   // 特性（表と裏）：戦闘の始めに決めた番に出る。条件がそろわなければ次の番へ持ち越す
-  const plan = L.plan;
-  if (!plan || plan.done || (u.turns || 0) < plan.atTurn) return cmd;
+  // 1回の戦闘で最大2つ。番が来ていて、まだ出ていないものから
+  const plan = (L.plans || (L.plan ? [L.plan] : [])).find((pl) => !pl.done && (u.turns || 0) >= pl.atTurn);
+  if (!plan) return cmd;
+  // 条件付きの裏（支援を拒む・怪我を隠す）は、条件がそろわないまま持ち越しが過ぎたら、条件なしの裏に切り替える
+  if ((plan.id === 'B-5' || plan.id === 'B-6') && plan.fallback && (u.turns || 0) >= plan.atTurn + (plan.carry || 2)) {
+    Object.assign(plan, plan.fallback, { fallback: null });
+  }
   const sk0 = cmd.type === 'skill' ? (u.skills || []).find((x) => x.id === cmd.skillId) : null;
   const offensive = cmd.type === 'attack' || (sk0 && isOffensiveSkill(sk0));
   let next = cmd;
@@ -413,6 +418,19 @@ function leadOverride(s, env, u, cmd, out) {
       if (!offensive) return cmd;
       u.dmgBoostOnce = 0.5;
       break;
+    case 'B-8': {
+      // 激昂：一番強い敵に突っ込み、次の自分の番まで無防備になる
+      const big = strongestFoe(s);
+      next = { type: 'attack', targetId: big && big.id };
+      u.exposed = true;
+      break;
+    }
+    case 'B-9': {
+      // ムキになる：一番強い敵に挑みかかる
+      const big = strongestFoe(s);
+      next = { type: 'attack', targetId: big && big.id };
+      break;
+    }
     default:
       return cmd;
   }
@@ -447,6 +465,7 @@ function beginNextTurn(s, env, out) {
   s.actorId = next.id;
   if (next.defending) next.defending = false; // 防御は「次の自分の番まで」
   next.dodgeBonus = 0; // 見切りも「次の自分の番まで」
+  next.exposed = false; // 激昂の無防備も「次の自分の番まで」
   // 心身が限界の人は、番が来ても固まることがある
   next.frozen = Boolean(next.side === 'ally' && next.freezeChance && !next.stunned && !next.charge && rnd(env) < next.freezeChance);
 }
@@ -898,7 +917,7 @@ function enemyAct(s, env, e, out) {
 }
 
 function damageAlly(s, env, u, rawDmg, out) {
-  const dmg = Math.max(1, Math.round(rawDmg * (u.careDmg || 1)));
+  const dmg = Math.max(1, Math.round(rawDmg * (u.careDmg || 1) * (u.exposed ? 1.3 : 1)));
   u.hp = Math.max(0, u.hp - dmg);
   if (u.isPlayer) s.tracker.damageTaken = (s.tracker.damageTaken || 0) + dmg;
   emit(s, out, { kind: 'damage', targetId: u.id, amount: dmg, text: `${u.name}に${dmg}のダメージ！` });
