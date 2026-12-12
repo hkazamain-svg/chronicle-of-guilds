@@ -425,6 +425,12 @@ function leadOverride(s, env, u, cmd, out) {
       u.exposed = true;
       break;
     }
+    case 'P-VAN': {
+      // 先陣を切る（主人公）：一番強い敵へ真っ先に向かう
+      const big = strongestFoe(s);
+      next = { type: 'attack', targetId: big && big.id };
+      break;
+    }
     case 'B-9': {
       // ムキになる：一番強い敵に挑みかかる
       const big = strongestFoe(s);

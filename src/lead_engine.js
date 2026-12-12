@@ -109,7 +109,8 @@ export function lightChance(care, id, traitId, day = 0) {
 
 // その場面で、特性が表か裏で出るか。出なければ null
 // opts.rate で確率を上書き、opts.filter で現れ方を絞れる
-export function rollManifest(care, id, scene, { day = 0, rate = null, filter = null, bossFight = false } = {}, rng) {
+const isHide = (m) => /隠|拒/.test(m.name);
+export function rollManifest(care, id, scene, { day = 0, rate = null, filter = null, bossFight = false, lightBonus = 0 } = {}, rng) {
   const p = care.people[id];
   if (!p?.lead?.traits) return null;
   let chance = rate ?? R.rates[scene] ?? 0;
@@ -119,10 +120,18 @@ export function rollManifest(care, id, scene, { day = 0, rate = null, filter = n
   const traitId = pick(owned, rng);
   let light = lightChance(care, id, traitId, day);
   if (bossFight && traitId === 'F-6') light -= 0.15; // 慎重な人は強敵の前ですくみやすい
+  // 指導のスタイル：褒美の約束・見せしめを見た・期待をかけられた
+  light += lightBonus + (p.lead.promise ? 0.15 : 0) + (p.lead.awedUntil > day ? 0.1 : 0);
   const side = rnd(rng) < light ? 'light' : 'shadow';
   const pool = LEAD.manifests.filter((m) => m.scene === scene && m.side === side && m.traits.includes(traitId) && (!filter || filter(m)));
   if (!pool.length) return null;
-  const m = pick(pool, rng);
+  let m = pick(pool, rng);
+  if (side === 'shadow') {
+    // 恐れが溜まると「隠す・拒む」に寄り、場を整えた後はそれが出にくい
+    const hidePool = pool.filter(isHide);
+    if (!isHide(m) && hidePool.length && (p.lead.fear || 0) >= 50 && rnd(rng) < 0.15) m = pick(hidePool, rng);
+    if (isHide(m) && care.leader?.safeUntil > day && rnd(rng) < 0.15) return null;
+  }
   if (!p.known.includes(`trait:${traitId}`)) p.known.push(`trait:${traitId}`);
   return { ...m, traitId, power: awarenessIndex(p, traitId) >= 3 && side === 'light' ? R.masteredPower : 1 };
 }
@@ -153,7 +162,8 @@ function weightedPick(probs, rng) {
 }
 
 // フィードバック：裏には scold/coach/trust/bench/cover/ignore、表には praise（認める）
-export function feedback(care, id, m, response, { day = 0, observers = [], names = {}, rng } = {}) {
+// mods（指導のスタイル）：improve/defy/shrink の倍率、accept の倍率、cost（心身の手間）、force（結果を決める）、line（主人公の台詞）、xp（自覚の経験の倍率）
+export function feedback(care, id, m, response, { day = 0, observers = [], names = {}, rng, mods = {} } = {}) {
   const p = care.people[id];
   const idx = maturityIndex(p);
   const traitId = m.traitId || m.traits.find((t) => p.lead.traits[t]) || m.traits[0];
@@ -164,10 +174,11 @@ export function feedback(care, id, m, response, { day = 0, observers = [], names
   let grew = null;
   if (response === 'praise') {
     const probs = { ...LEAD.praise[idx] };
-    probs.accept *= 0.7 + link.t / 100;
-    result = weightedPick(probs, rng);
+    probs.accept *= (0.7 + link.t / 100) * (mods.improve ?? 1);
+    if (mods.bad != null) probs.cocky *= mods.bad;
+    result = mods.force || weightedPick(probs, rng);
     if (result === 'accept') {
-      trait.xp += 1;
+      trait.xp += 1 * (mods.xp ?? 1);
       grew = addGrowth(p, R.growthFeedback);
       link.t = clamp(link.t + 4, 0, 100);
     } else if (result === 'cocky') {
@@ -175,11 +186,20 @@ export function feedback(care, id, m, response, { day = 0, observers = [], names
     }
   } else {
     const probs = { ...LEAD.responses[response][idx] };
-    probs.improve *= 0.7 + link.t / 100;
+    probs.improve *= (0.7 + link.t / 100) * (mods.improve ?? 1);
     if (response === 'scold' && p.w >= 50) probs.shrink *= 1.5;
-    result = weightedPick(probs, rng);
+    probs.defy *= (mods.bad ?? 1) * (mods.defy ?? 1);
+    probs.shrink *= (mods.bad ?? 1) * (mods.shrink ?? 1);
+    if (mods.shift) {
+      // 好み：効かない から 改める へ（負なら逆、反発にも足す）
+      const d = Math.min(probs.none, Math.max(-probs.improve, mods.shift * 100));
+      probs.improve += d;
+      probs.none -= d;
+      if (mods.shift < 0) probs.defy += -mods.shift * 100;
+    }
+    result = mods.force || weightedPick(probs, rng);
     if (result === 'improve') {
-      trait.xp += 1;
+      trait.xp += 1 * (mods.xp ?? 1);
       grew = addGrowth(p, R.growthFeedback);
       link.t = clamp(link.t + 3, 0, 100);
     } else if (result === 'defy') {
@@ -188,6 +208,8 @@ export function feedback(care, id, m, response, { day = 0, observers = [], names
       p.lead.defiantUntil = day + R.defiantDays;
     } else if (result === 'shrink') {
       p.w = clamp(p.w + 12, 0, 100);
+    } else if (result === 'none' && mods.noneXp) {
+      trait.xp += mods.noneXp;
     }
     if (response === 'bench') {
       p.lead.benchNext = true;
@@ -204,15 +226,15 @@ export function feedback(care, id, m, response, { day = 0, observers = [], names
     }
   }
   const pl = care.people.player;
-  if (pl) pl.r = clamp(pl.r + (R.playerCost[response] || 0), 0, 100);
+  if (pl) pl.r = clamp(pl.r + (mods.cost ?? R.playerCost[response] ?? 0), 0, 100);
   const afterAware = awarenessIndex(p, traitId);
   const vent = p.traits?.vent || 'say';
   return {
     result,
     grew,
     awareUp: afterAware > beforeAware ? LEAD.awareness[afterAware].memo[traitId] : null,
-    playerLine: fillText(LEAD.responseLines.player[response]?.[m.scene] || LEAD.responseLines.player[response]?.default || Object.values(LEAD.responseLines.player[response] || {})[0] || '', names),
-    memberLine: fillText(LEAD.responseLines.result[result]?.[vent] || '', names),
+    playerLine: mods.line != null ? fillText(mods.line, names) : fillText(LEAD.responseLines.player[response]?.[m.scene] || LEAD.responseLines.player[response]?.default || Object.values(LEAD.responseLines.player[response] || {})[0] || '', names),
+    memberLine: mods.memberLine != null ? fillText(mods.memberLine, names) : fillText(LEAD.responseLines.result[result]?.[vent] || '', names),
   };
 }
 

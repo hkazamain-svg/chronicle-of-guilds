@@ -62,6 +62,30 @@ import {
   MANIFEST_BY_ID,
   GOOD_BY_ID,
 } from './lead_engine.js';
+import {
+  LEADER_DATA,
+  STYLE_BY_ID,
+  OPTION_BY_ID,
+  ensureLeader,
+  rankIndex as leaderRankIndex,
+  rankName as leaderRankName,
+  styleTier,
+  learnedOptions,
+  optionsFor,
+  declareStyle,
+  changeStyle,
+  applyOption,
+  onLight,
+  promiseBroken,
+  battleLightBonus,
+  demoManifest,
+  afterBattle as leaderAfterBattle,
+  rollerRule,
+  rollerDone,
+  leaderDaily,
+  leaderMemo,
+  LEADER_RULES,
+} from './leader_engine.js';
 
 // ============================================================================
 // 1. マスターデータ・世界観定義（中世ヨーロッパ風ファンタジー・日本円基準）
@@ -601,7 +625,7 @@ const AI_TIMEOUT_MS = 90000; // 夜の物語など長文の上限
 const AI_LIST_TIMEOUT_MS = 20000; // モデル一覧の取得
 const AI_SHORT_TIMEOUT_MS = 30000; // 接続テスト・会話劇など短い生成
 // 画面に表示する版。ブラウザが古い版を表示していないか確認するために使う
-const APP_BUILD = '2026-12-12 #33';
+const APP_BUILD = '2026-12-12 #34';
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
@@ -4985,6 +5009,20 @@ function createMissionBattle(saveData, enemySpec, isBoss) {
   const care = saveData.care;
   if (care) {
     const day = saveData.worldState?.day || 1;
+    // 指導のスタイル：先陣を切る／手本を見せる（主人公の最初の番）
+    const pend = care.leader?.pending || {};
+    const me = allyList[0];
+    const myPlans = [];
+    if (pend.vanguard) {
+      myPlans.push({ id: 'P-VAN', side: 'light', traitId: null, atTurn: 1, narration: '{名前}が誰よりも先に、一番強い敵へ斬り込んだ！', line: myWords(saveData, '俺が先に行く！ 見てろ！') });
+      me.careDmg = (me.careDmg || 1) * 1.2;
+    }
+    const demo = demoManifest(care);
+    if (demo && !pend.vanguard) {
+      const t = manifestTexts(care, 'player', demo, { 名前: me.name });
+      myPlans.push({ id: demo.id, side: 'light', traitId: pend.demo.traitId, atTurn: 1, narration: t.narration, line: t.line, power: 1 });
+    }
+    if (myPlans.length) me.lead = { plans: myPlans, goodTexts: {} };
     allyList
       .filter((a) => !a.isPlayer && care.people[a.id]?.lead)
       .sort(() => Math.random() - 0.5)
@@ -5005,10 +5043,11 @@ function createMissionBattle(saveData, enemySpec, isBoss) {
           }
           return plan;
         };
-        const first = rollManifest(care, a.id, 'battle', { day, bossFight: isBoss });
+        const lightBonus = battleLightBonus(care, a.id);
+        const first = rollManifest(care, a.id, 'battle', { day, bossFight: isBoss, lightBonus });
         if (first) {
           lead.plans = [toPlan(first, 1 + Math.floor(Math.random() * 2))];
-          const second = Math.random() < LEAD_RULES.battleSecond ? rollManifest(care, a.id, 'battle', { day, bossFight: isBoss, rate: 1 }) : null;
+          const second = Math.random() < LEAD_RULES.battleSecond ? rollManifest(care, a.id, 'battle', { day, bossFight: isBoss, rate: 1, lightBonus }) : null;
           if (second) lead.plans.push(toPlan(second, 3 + Math.floor(Math.random() * 2)));
         }
         if (p.lead.hiddenInjury) a.hp = Math.max(1, Math.round(a.hp * 0.7)); // 隠していた怪我
@@ -5106,6 +5145,7 @@ function ensureCare(save) {
   });
   syncPeople(save.care, (save.party || []).map((m) => m.id));
   setCareDay(save.care, save.worldState?.day || 1);
+  ensureLeader(save.care);
   return save.care;
 }
 
@@ -5135,12 +5175,31 @@ function personMemo(save, id) {
   const care = save.care;
   if (!care?.people?.[id]) return [];
   const p = care.people[id];
-  return [...memoLines(care, id), ...traitMemo(p)];
+  const nm = (save.party || []).find((m) => m.id === id)?.name || '';
+  return [...memoLines(care, id), ...traitMemo(p), ...leaderMemo(p).map((t) => t.replace(/\{名前\}/g, nm))];
 }
 
 // 人を導く：戦闘以外で特性が出たら、その日の出来事として記録（夜のふり返りで1つ選んで声をかける）
 function recordTraitEvent(care, ev) {
   care.dayEvents = [...(care.dayEvents || []).filter((e) => e.day >= ev.day - 1), ev];
+  if (ev.side === 'light') noteLight(care, ev.memberId, ev.traitId, ev.day);
+}
+// 指導のスタイル：表が出たら、褒美の約束と目標を確かめる（お金の支払いは画面側でまとめて行う）
+function noteLight(care, memberId, traitId, day) {
+  const r = onLight(care, memberId, traitId, day);
+  if (!r.pay && !r.goal) return;
+  const L = ensureLeader(care);
+  L.inbox = [...(L.inbox || []), { memberId, pay: r.pay || 0, goal: !!r.goal, grew: r.grew || null }];
+}
+// 指導の台詞の一人称を主人公に合わせる
+function myWords(save, text) {
+  const fp = save.profile.firstPerson || (save.profile.gender === 'male' ? '俺' : '私');
+  return String(text || '').replace(/俺/g, fp);
+}
+// ランク（M-2 の褒美の額）：G〜Fは1、E〜Dは2…
+function leaderRankUnit(save) {
+  const top = Math.max(0, ...Object.values(save.guilds || {}).map((g) => g.rankIndex || 0));
+  return 1 + Math.floor(top / 3);
 }
 function traitPopup(names, ev, m) {
   const t = manifestTexts({ people: {} }, ev.memberId, m, {});
@@ -6672,7 +6731,7 @@ export default function App() {
       const care = ensureCare(resolution.nextSave);
       const load = rankLoadMult(resolution.nextSave);
       const careEventR = (c, id, key) => careEvent(c, id, key, load);
-      const battleEvents = (state.traitEvents || []).map((e) => ({
+      const battleEvents = (state.traitEvents || []).filter((e) => e.unitId !== 'player').map((e) => ({
         day: resolution.nextSave.worldState.day,
         memberId: e.unitId,
         manifestId: e.manifestId,
@@ -6681,6 +6740,17 @@ export default function App() {
         harm: MANIFEST_BY_ID[e.manifestId]?.effect || '',
       }));
       if (battleEvents.length) setReview({ source: 'battle', events: battleEvents, pick: null, result: null });
+      battleEvents.filter((e) => e.side === 'light').forEach((e) => noteLight(care, e.memberId, e.traitId, e.day));
+      // 指導のスタイル：背中で示す・手本・期待の結果
+      const playerUnit = state.units.find((u) => u.id === 'player');
+      const leaderNotes = leaderAfterBattle(care, {
+        victory: state.outcome === 'victory',
+        playerAlive: !!playerUnit && playerUnit.hp > 0,
+        traitEvents: state.traitEvents || [],
+        day: resolution.nextSave.worldState.day,
+        names: careNames(resolution.nextSave),
+      });
+      if (leaderNotes.length) resolution.popups = [...resolution.popups, { title: '指導の手応え', bullets: leaderNotes }];
       state.units.forEach((u) => {
         if (care.people[u.id]?.lead) care.people[u.id].lead.hiddenInjury = false;
       });
@@ -6818,13 +6888,14 @@ export default function App() {
     const ns = safeClone(saveData);
     const care = ensureCare(ns);
     const names = careNames(ns);
-    const m = { ...MANIFEST_BY_ID[ev.manifestId], traitId: ev.traitId };
     const observers = activeMemberIds(ns).filter((id) => id !== ev.memberId);
-    const res = leadFeedback(care, ev.memberId, m, response, {
+    const res = applyOption(care, { ...ev, rank: leaderRankUnit(ns) }, response, {
       day: ns.worldState.day,
       observers,
       names: { 名前: names[ev.memberId], 主人公: ns.profile.name },
     });
+    if (res.yen) ns.worldState.yen += res.yen;
+    res.playerLine = myWords(ns, res.playerLine);
     const p = care.people[ev.memberId];
     if (!activeQuest && p?.lead?.benchNext) {
       p.lead.benched = true;
@@ -6844,8 +6915,59 @@ export default function App() {
     }
     if (review.source === 'night') care.reviewedDay = ns.worldState.day;
     setSaveData(ns);
-    setReview((r) => r && { ...r, result: { ...res, response, refund, name: names[ev.memberId] } });
+    setReview((r) => r && { ...r, result: { ...res, response, refund: refund + (res.yen || 0), name: names[ev.memberId] } });
   };
+
+  // 指導のスタイル：冒険の最初に宣言する（今のセーブは、次に開いたときに）
+  const handleDeclareStyle = (sid) => {
+    const ns = safeClone(saveData);
+    const care = ensureCare(ns);
+    declareStyle(care, sid, ns.worldState.day);
+    setSaveData(ns);
+    enqueuePopups([
+      {
+        title: `指導のスタイル：${STYLE_BY_ID[sid].name}`,
+        bullets: [
+          `${ns.profile.name}「${myWords(ns, LEADER_DATA.lines['宣言']?.[sid])}」`,
+          'このスタイルで仲間に声をかけるたびに、指導の経験が積もり、新しい声のかけ方を覚えていく。',
+          'まだ人を導くことには慣れていない（器：未熟）。言葉が空回りすることもあるだろう。',
+        ],
+        dialogues: [],
+      },
+    ]);
+  };
+  // 今夜スタイルを改める（宿で夜を越すときに切り替わる）
+  const handlePlanStyle = (sid) => {
+    const ns = safeClone(saveData);
+    const L = ensureLeader(ensureCare(ns));
+    L.nextStyle = sid === L.style ? null : sid;
+    setSaveData(ns);
+  };
+
+  // 褒美の約束・自分で決めた目標の結果をまとめて知らせる
+  useEffect(() => {
+    const inbox = saveData?.care?.leader?.inbox;
+    if (!inbox?.length) return;
+    const ns = safeClone(saveData);
+    const care = ensureCare(ns);
+    const names = careNames(ns);
+    const bullets = [];
+    inbox.forEach((x) => {
+      if (x.pay) {
+        if (ns.worldState.yen >= x.pay) {
+          ns.worldState.yen -= x.pay;
+          bullets.push(`約束どおり、${names[x.memberId]}に${formatYen(x.pay)}を渡した`);
+        } else {
+          promiseBroken(care, x.memberId);
+          bullets.push(`${names[x.memberId]}との約束の${formatYen(x.pay)}が払えなかった。${names[x.memberId]}の目が冷たい（信頼が下がった）`);
+        }
+      }
+      if (x.goal) bullets.push(`${names[x.memberId]}は、自分で決めた目標をやり遂げた${x.grew ? `（「${x.grew}」になった）` : ''}`);
+    });
+    care.leader.inbox = [];
+    setSaveData(ns);
+    if (bullets.length) enqueuePopups([{ title: '指導の手応え', bullets, dialogues: [] }]);
+  }, [saveData]);
 
   const closeReview = () => {
     const r = review;
@@ -7203,7 +7325,19 @@ export default function App() {
         isPlayer: false,
         statVal: getMemberEffectiveAttributes(m)[step.checkStat] || 10,
       })),
-    ].sort((x, y) => y.statVal - x.statVal);
+    ]
+      .sort((x, y) => y.statVal - x.statVal)
+      .filter((c, _i, arr) => {
+        // 指導のスタイル：判定役から外す（ほかに候補がいるときだけ）
+        const rule = rollerRule(saveData.care);
+        return !(rule?.mode === 'exclude' && c.id === rule.memberId && arr.length > 1);
+      })
+      .sort((x, y) => {
+        // 指導のスタイル：判定役を任せた人を先頭に（選び直すこともできる）
+        const rule = rollerRule(saveData.care);
+        if (rule?.mode !== 'fix') return 0;
+        return (y.id === rule.memberId) - (x.id === rule.memberId);
+      });
   };
 
   const handleRollStepDice = () => {
@@ -7275,6 +7409,14 @@ export default function App() {
         if (!bestHelper.isPlayer && nc.people[bestHelper.id]) nc.people[bestHelper.id].w = Math.min(100, nc.people[bestHelper.id].w + 6);
       } else if ((tier === 'great' || tier === 'success') && !bestHelper.isPlayer) {
         addGrowth(nc.people[bestHelper.id], LEAD_RULES.growthDice);
+      }
+      {
+        // 指導のスタイル：任せた判定役が応えた
+        const rule = rollerRule(nc);
+        if (rule) {
+          const done = rollerDone(nc, rule.memberId === bestHelper.id && (tier === 'great' || tier === 'success'));
+          if (done) leadNotes.push(`任された${bestHelper.name}は、見事に応えてみせた`);
+        }
       }
       setSaveData(ns);
     }
@@ -7774,7 +7916,7 @@ ${combatsText}
       setReview({ source: 'night', events: dayEvents, pick: null, result: null, spot });
       return;
     }
-    if (activeMemberIds(saveData).length > 0) {
+    if (activeMemberIds(saveData).length > 0 && saveData.care?.leader?.nightUsedDay !== today) {
       setCareNight({ spot });
       return;
     }
@@ -7933,6 +8075,38 @@ ${combatsText}
     const sleepers = ['player', ...nightMembers];
     sleepers.forEach((id) => careEvent(care, id, 'sleep'));
     if (spot.id.startsWith('camp_')) sleepers.forEach((id) => careEvent(care, id, 'camp'));
+    // 指導のスタイル：今夜スタイルを改める／恐れが引く・憎しみが続けば去る
+    {
+      const L = ensureLeader(care);
+      if (L.nextStyle && L.nextStyle !== L.style) {
+        const ch = changeStyle(care, L.nextStyle, finishedDay, nightMembers);
+        enqueuePopups([
+          {
+            title: `指導のスタイルを「${STYLE_BY_ID[L.style].name}」に改めた`,
+            bullets: [
+              `${nextSave.profile.name}「${myWords(nextSave, LEADER_DATA.lines['宣言']?.[L.style])}」`,
+              ...(ch?.quick ? ['少し前に改めたばかりだ。仲間は「言うことがころころ変わる」と戸惑っている（信頼が下がった）'] : []),
+            ],
+            dialogues: [],
+          },
+        ]);
+      }
+      L.nextStyle = null;
+      const daily = leaderDaily(care, nightMembers);
+      if (daily.leaving) {
+        const leaver = nextSave.party.find((m) => m.id === daily.leaving);
+        if (leaver) {
+          nextSave.party = nextSave.party.filter((m) => m.id !== daily.leaving);
+          enqueuePopups([
+            {
+              title: `${leaver.name}がパーティを去った`,
+              bullets: [`朝、${leaver.name}の寝床は空になっていた。恐れはいつしか憎しみに変わっていたのだ。`, '恐れられても、憎まれてはならなかった。'],
+              dialogues: [],
+            },
+          ]);
+        }
+      }
+    }
     if ((saveData.worldState.missionsToday || 0) === 0) sleepers.forEach((id) => careEvent(care, id, 'restDay'));
     // 人を導く：夜に特性が出る（酒場で騒ぐ・居眠り・口論／場を明るく・夜通し話を聞く・よく眠る）。翌日のふり返りの対象
     let restEvent = false;
@@ -10936,6 +11110,58 @@ ${combatsText}
           {/* ==================== 5. 休息・情勢タブ ==================== */}
           {activeTab === 'rest' && (
             <div className="space-y-3 text-xs">
+              {/* 指導のスタイル（主人公の器） */}
+              {saveData.care?.leader?.style && (() => {
+                const L = saveData.care.leader;
+                const cur = STYLE_BY_ID[L.style];
+                const ri = leaderRankIndex(L);
+                const nextRank = LEADER_DATA.ranks[ri + 1];
+                const tier = styleTier(L, L.style);
+                const nextTier = LEADER_RULES.tiers[tier];
+                const got = learnedOptions(L).map((id) => OPTION_BY_ID[id]).filter((o) => o.style);
+                return (
+                  <section className="bg-slate-900 border border-amber-500/30 rounded-2xl p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-sm font-extrabold text-amber-200">指導のスタイル：{cur.name}</h2>
+                      <span className="px-2 py-0.5 rounded bg-amber-950 border border-amber-500/40 text-amber-200 text-[10px] font-bold shrink-0">器：{leaderRankName(L)}</span>
+                    </div>
+                    <p className="text-[11px] text-slate-300">{cur.stance}</p>
+                    <div className="text-[10px] text-slate-400">
+                      {cur.name}の経験 {L.xp?.[L.style] || 0}
+                      {nextTier ? `（次の声のかけ方まで ${nextTier}）` : '（このスタイルの声のかけ方はすべて覚えた）'}
+                      ／ 指導の経験の合計 {L.total || 0}
+                      {nextRank ? `（「${nextRank.name}」まで ${nextRank.xp}）` : ''}
+                    </div>
+                    {got.length > 0 && (
+                      <div className="text-[10px] text-emerald-300">覚えた声のかけ方：{got.map((o) => o.name).join('、')}</div>
+                    )}
+                    <div className="space-y-1">
+                      <div className="text-[10px] font-bold text-slate-300">今夜、スタイルを改める（宿に泊まると切り替わる）</div>
+                      <div className="grid grid-cols-3 gap-1">
+                        {LEADER_DATA.styles.map((st) => {
+                          const on = (L.nextStyle || L.style) === st.id;
+                          return (
+                            <button
+                              key={st.id}
+                              type="button"
+                              onClick={() => handlePlanStyle(st.id)}
+                              className={`px-1.5 py-1 rounded-lg border text-[10px] font-bold ${on ? 'bg-amber-500 text-slate-950 border-amber-400' : 'bg-slate-950 text-slate-300 border-slate-700'}`}
+                            >
+                              {st.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {L.nextStyle && L.nextStyle !== L.style && (
+                        <p className="text-[10px] text-amber-300">
+                          今夜「{STYLE_BY_ID[L.nextStyle].name}」に改める。
+                          {saveData.worldState.day - (L.changedDay ?? -99) < LEADER_RULES.quickDays && ' 少し前に改めたばかりなので、仲間は戸惑うだろう。'}
+                        </p>
+                      )}
+                    </div>
+                  </section>
+                );
+              })()}
               {/* 現在の世界情勢 */}
               <section className="bg-slate-900 border border-slate-800 rounded-2xl p-3 space-y-2">
                 <h2 className="text-sm font-extrabold text-amber-200">城塞都市と大陸の情勢</h2>
@@ -11388,6 +11614,32 @@ ${combatsText}
         );
       })()}
 
+      {/* 指導のスタイル：宣言 */}
+      {saveData && saveData.care && !saveData.care.leader?.style && !currentPopup && !liveBattle && !dicePopup && (
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-slate-900 border-2 border-amber-400/60 rounded-2xl p-4 space-y-3 shadow-2xl max-h-[92vh] overflow-y-auto">
+            <div className="border-b border-slate-800 pb-2">
+              <div className="text-[10px] font-bold text-amber-300">指導のスタイルを宣言する</div>
+              <h3 className="text-sm font-extrabold text-slate-100 mt-0.5">あなたは、どんなふうに仲間を導きたい？</h3>
+              <p className="text-[10px] text-slate-400 mt-1">選んだスタイルで声をかけるたびに経験が積もり、新しい声のかけ方を覚えます。スタイルはあとで宿に泊まる夜に改められます。</p>
+            </div>
+            {LEADER_DATA.styles.map((st) => (
+              <button
+                key={st.id}
+                type="button"
+                onClick={() => handleDeclareStyle(st.id)}
+                className="w-full text-left px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 hover:border-amber-400/60 space-y-0.5"
+              >
+                <div className="text-xs font-extrabold text-amber-200">{st.name}</div>
+                <div className="text-[11px] text-slate-200">{st.stance}</div>
+                <div className="text-[10px] text-slate-400">元になった考え：{st.origin}</div>
+                <div className="text-[10px] text-slate-300">{myWords(saveData, st.oath)}</div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* 人を導く：ふり返り（戦闘のあと／夜）。出来事を1つ選んで声をかける */}
       {review && !currentPopup && !dicePopup && !liveBattle && !careTalk && !careNight && !pendingPoint && !nightStoryModal && (() => {
         const names = careNames(saveData);
@@ -11399,7 +11651,7 @@ ${combatsText}
             .replace(/\{主人公\}/g, saveData.profile.name);
         const ev = review.pick !== null ? review.events[review.pick] : null;
         const memberOf = (id) => saveData.party.find((x) => x.id === id);
-        const RESULT_LABEL = { improve: '自分の悪い面に向き合った', defy: '反発した', shrink: '萎縮してしまった', none: '響かなかったようだ', accept: '自分の持ち味を受け止めた', cocky: '少し調子に乗ってしまった' };
+        const RESULT_LABEL = { improve: '自分の悪い面に向き合った', defy: '反発した', shrink: '萎縮してしまった', none: '響かなかったようだ', accept: '自分の持ち味を受け止めた', cocky: '少し調子に乗ってしまった', pending: '何かを感じ取ろうとしている', team: '少し肩の力が抜けたようだ' };
         return (
           <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
             <div className="w-full max-w-md bg-slate-900 border-2 border-orange-400/60 rounded-2xl p-4 space-y-3 shadow-2xl max-h-[92vh] overflow-y-auto">
@@ -11448,14 +11700,15 @@ ${combatsText}
                 <div className="space-y-2">
                   <p className="text-[11px] text-slate-300">{fill(MANIFEST_BY_ID[ev.manifestId]?.narration, ev)}</p>
                   <div className="grid grid-cols-2 gap-2">
-                    {(ev.side === 'light' ? ['praise'] : ['scold', 'coach', 'trust', 'bench', 'cover', 'ignore']).map((k) => (
+                    {optionsFor(saveData.care?.leader, ev.side).map((o, i, arr) => (
                       <button
-                        key={k}
+                        key={o.id}
                         type="button"
-                        onClick={() => answerReview(k)}
-                        className={`px-2 py-2 rounded-xl bg-slate-950 border border-slate-700 hover:border-orange-400/60 text-xs font-extrabold text-slate-100 ${ev.side === 'light' ? 'col-span-2' : ''}`}
+                        onClick={() => answerReview(o.id)}
+                        className={`px-2 py-2 rounded-xl bg-slate-950 border border-slate-700 hover:border-orange-400/60 text-xs font-extrabold text-slate-100 text-left ${arr.length % 2 === 1 && i === arr.length - 1 ? 'col-span-2' : ''}`}
                       >
-                        {LEAD_DATA.responseLabels[k]}
+                        {o.style ? o.name : LEAD_DATA.responseLabels[o.id]}
+                        {o.style && <span className="block text-[9px] font-bold text-slate-400">{STYLE_BY_ID[o.style].name}で覚えた</span>}
                       </button>
                     ))}
                   </div>
@@ -11477,9 +11730,21 @@ ${combatsText}
                     {names[ev.memberId]}は{RESULT_LABEL[review.result.result]}。
                     {review.result.awareUp && ` 人物メモ：${review.result.awareUp}。`}
                     {review.result.grew && ` ${names[ev.memberId]}は「${review.result.grew}」になった。`}
-                    {review.result.refund > 0 && ` 頭を下げて${formatYen(review.result.refund)}を取り戻した。`}
+                    {review.result.refund > 0 && ` ${formatYen(review.result.refund)}を取り戻した。`}
                     {review.result.response === 'bench' && ' 次の依頼から外れてもらう。'}
                   </p>
+                  {(review.result.notes || []).length > 0 && (
+                    <p className="text-[11px] text-slate-300">{review.result.notes.join('。')}。</p>
+                  )}
+                  {review.result.hint && (
+                    <p className="text-[11px] font-bold text-sky-200">気づいたこと：{fill(review.result.hint, ev)}</p>
+                  )}
+                  {(review.result.learned || []).length > 0 && (
+                    <p className="text-[11px] font-extrabold text-emerald-300">指導の経験を積み、新しい声のかけ方を覚えた：{review.result.learned.join('、')}</p>
+                  )}
+                  {review.result.rankUp && (
+                    <p className="text-[11px] font-extrabold text-amber-300">主人公の器が「{review.result.rankUp}」になった。</p>
+                  )}
                   <button type="button" onClick={closeReview} className="w-full py-2 rounded-xl bg-orange-500 text-slate-950 font-extrabold text-xs">
                     閉じる
                   </button>
