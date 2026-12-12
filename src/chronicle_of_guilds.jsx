@@ -601,7 +601,7 @@ const AI_TIMEOUT_MS = 90000; // 夜の物語など長文の上限
 const AI_LIST_TIMEOUT_MS = 20000; // モデル一覧の取得
 const AI_SHORT_TIMEOUT_MS = 30000; // 接続テスト・会話劇など短い生成
 // 画面に表示する版。ブラウザが古い版を表示していないか確認するために使う
-const APP_BUILD = '2026-12-12 #32';
+const APP_BUILD = '2026-12-12 #33';
 
 const aiListeners = new Set();
 let aiStatus = { state: 'idle', message: '', at: null };
@@ -3058,9 +3058,83 @@ function missionRewards(enemyLevel, difficulty, worldMult = 1.0) {
   };
 }
 
-// 次のレベルまでの経験値：緩やかに伸ばし、Lv50前後まで届くようにする
+// 次のレベルまでの経験値：Lvが上がるほど重くなる（Lv1:100、Lv5:約1,100、Lv10:約3,200、Lv20:約8,900）
 function expToNextLevel(level) {
-  return 200 + 100 * (Math.max(1, level) - 1);
+  return Math.round(100 * Math.pow(Math.max(1, level), 1.5));
+}
+
+// 宿泊費は人数分（主人公＋仲間）
+function lodgingHeads(save) {
+  return 1 + (save?.party || []).length;
+}
+function lodgingCost(spot, save) {
+  return spot.cost * lodgingHeads(save);
+}
+
+// 倒した敵1体あたりの経験値（ボスは3倍）。依頼の達成では経験値は入らない
+function expForEnemy(enemy) {
+  return Math.round((8 + 4 * (enemy.level || 1)) * (enemy.isBoss ? 3 : 1));
+}
+
+// 経験値を主人公と仲間に入れ、レベルアップを処理する（戦闘に勝ったとき）
+function grantExp(nextSave, gain, summaryNotes, clearFacts, popupsToShow) {
+  nextSave.status.exp += gain;
+  while (nextSave.status.exp >= nextSave.status.nextLevelExp) {
+    nextSave.status.exp -= nextSave.status.nextLevelExp;
+    nextSave.status.level += 1;
+    nextSave.status.nextLevelExp = expToNextLevel(nextSave.status.level);
+    const w = nextSave.profile.traitBiases?.weights || { str: 1, vit: 1, agi: 1, int: 1, mnd: 1, luk: 1 };
+    Object.keys(STAT_META).forEach((k) => {
+      const gain = Math.random() < 0.45 * (w[k] || 1) ? 2 : 1;
+      nextSave.status.attributes[k] += gain;
+    });
+    nextSave.status.resources.hp.max += 12;
+    nextSave.status.resources.hp.current = nextSave.status.resources.hp.max;
+    nextSave.status.resources.sp.max += 6;
+    nextSave.status.resources.sp.current = nextSave.status.resources.sp.max;
+    nextSave.status.resources.mp.max += 6;
+    nextSave.status.resources.mp.current = nextSave.status.resources.mp.max;
+
+    const lvBullets = [
+      `${nextSave.profile.name}が Lv.${nextSave.status.level} に成長！`,
+      '各能力値が上昇し、生命力・体力・魔力が全回復しました',
+    ];
+
+    nextSave.skills.points = (nextSave.skills.points || 0) + SKILL_RULES.pointsPerLevel;
+    lvBullets.push(
+      `スキルポイント+${SKILL_RULES.pointsPerLevel}（残り${nextSave.skills.points}）。「編成・人物」の「スキル」で新しいスキルを覚えられます`
+    );
+
+    summaryNotes.push(...lvBullets);
+    clearFacts.push(`${nextSave.profile.name}は経験を積み Lv.${nextSave.status.level} に成長した`);
+    popupsToShow.push({ title: 'レベルアップ！', bullets: lvBullets });
+  }
+
+  nextSave.party.forEach((ally) => {
+    ally.exp = (ally.exp || 0) + gain;
+    while (ally.exp >= ally.nextLevelExp) {
+      ally.exp -= ally.nextLevelExp;
+      ally.level += 1;
+      ally.nextLevelExp = expToNextLevel(ally.level);
+      const w = ally.traitBiases?.weights || { str: 1, vit: 1, agi: 1, int: 1, mnd: 1, luk: 1 };
+      Object.keys(STAT_META).forEach((k) => {
+        ally.attributes[k] += Math.random() < 0.45 * (w[k] || 1) ? 2 : 1;
+      });
+      ally.resources.hp.max += 10;
+      ally.resources.hp.current = ally.resources.hp.max;
+      ally.resources.sp.max += 5;
+      ally.resources.sp.current = ally.resources.sp.max;
+      ally.resources.mp.max += 5;
+      ally.resources.mp.current = ally.resources.mp.max;
+      ally.skills = normalizeSkillState(ally.skills, ally.combatRole, ally.level);
+      ally.skills.points += SKILL_RULES.pointsPerLevel;
+
+      const allyLvBullets = [`${ally.name}が Lv.${ally.level} に成長！`];
+      summaryNotes.push(...allyLvBullets);
+      clearFacts.push(`${ally.name}も Lv.${ally.level} に成長した`);
+      popupsToShow.push({ title: 'レベルアップ！', bullets: allyLvBullets });
+    }
+  });
 }
 
 // 店主の次のLvまでの経験値：Lv1で9,000、以後1.45倍ずつ
@@ -6308,7 +6382,6 @@ export default function App() {
 
     // ==================== 全行程完了・依頼達成処理 ====================
     const totalYenGain = (mission.rewardYen || 5000) + updatedYen;
-    const totalExpGain = mission.rewardExp || 35;
     const guildId = mission.guildId || 'subjugation';
 
     nextSave.worldState.yen += totalYenGain;
@@ -6387,64 +6460,7 @@ export default function App() {
       }
     }
 
-    nextSave.status.exp += totalExpGain;
-    while (nextSave.status.exp >= nextSave.status.nextLevelExp) {
-      nextSave.status.exp -= nextSave.status.nextLevelExp;
-      nextSave.status.level += 1;
-      nextSave.status.nextLevelExp = expToNextLevel(nextSave.status.level);
-      const w = nextSave.profile.traitBiases?.weights || { str: 1, vit: 1, agi: 1, int: 1, mnd: 1, luk: 1 };
-      Object.keys(STAT_META).forEach((k) => {
-        const gain = Math.random() < 0.45 * (w[k] || 1) ? 2 : 1;
-        nextSave.status.attributes[k] += gain;
-      });
-      nextSave.status.resources.hp.max += 12;
-      nextSave.status.resources.hp.current = nextSave.status.resources.hp.max;
-      nextSave.status.resources.sp.max += 6;
-      nextSave.status.resources.sp.current = nextSave.status.resources.sp.max;
-      nextSave.status.resources.mp.max += 6;
-      nextSave.status.resources.mp.current = nextSave.status.resources.mp.max;
-
-      const lvBullets = [
-        `${nextSave.profile.name}が Lv.${nextSave.status.level} に成長！`,
-        '各能力値が上昇し、生命力・体力・魔力が全回復しました',
-      ];
-
-      nextSave.skills.points = (nextSave.skills.points || 0) + SKILL_RULES.pointsPerLevel;
-      lvBullets.push(
-        `スキルポイント+${SKILL_RULES.pointsPerLevel}（残り${nextSave.skills.points}）。「編成・人物」の「スキル」で新しいスキルを覚えられます`
-      );
-
-      summaryNotes.push(...lvBullets);
-      clearFacts.push(`${nextSave.profile.name}は経験を積み Lv.${nextSave.status.level} に成長した`);
-      popupsToShow.push({ title: 'レベルアップ！', bullets: lvBullets });
-    }
-
-    nextSave.party.forEach((ally) => {
-      ally.trust = clamp((ally.trust || 0) + 6, 0, 1000);
-      ally.exp = (ally.exp || 0) + totalExpGain;
-      while (ally.exp >= ally.nextLevelExp) {
-        ally.exp -= ally.nextLevelExp;
-        ally.level += 1;
-        ally.nextLevelExp = expToNextLevel(ally.level);
-        const w = ally.traitBiases?.weights || { str: 1, vit: 1, agi: 1, int: 1, mnd: 1, luk: 1 };
-        Object.keys(STAT_META).forEach((k) => {
-          ally.attributes[k] += Math.random() < 0.45 * (w[k] || 1) ? 2 : 1;
-        });
-        ally.resources.hp.max += 10;
-        ally.resources.hp.current = ally.resources.hp.max;
-        ally.resources.sp.max += 5;
-        ally.resources.sp.current = ally.resources.sp.max;
-        ally.resources.mp.max += 5;
-        ally.resources.mp.current = ally.resources.mp.max;
-        ally.skills = normalizeSkillState(ally.skills, ally.combatRole, ally.level);
-        ally.skills.points += SKILL_RULES.pointsPerLevel;
-
-        const allyLvBullets = [`${ally.name}が Lv.${ally.level} に成長！`];
-        summaryNotes.push(...allyLvBullets);
-        clearFacts.push(`${ally.name}も Lv.${ally.level} に成長した`);
-        popupsToShow.push({ title: 'レベルアップ！', bullets: allyLvBullets });
-      }
-    });
+    nextSave.party.forEach((ally) => (ally.trust = clamp((ally.trust || 0) + 6, 0, 1000)));
 
     if (mission.isPersonalMission && mission.targetNpcId) {
       let contributedNpc = null;
@@ -6677,6 +6693,17 @@ export default function App() {
         else if (u.hp / u.maxHp < 0.3) careEventR(care, u.id, 'lowHp');
         if (someoneFell && u.hp > 0) careEventR(care, u.id, 'sawFall');
       });
+    }
+    // 経験値：勝った戦闘で倒した敵の分だけ入る
+    if (resolution.nextSave && state.outcome === 'victory') {
+      const gain = state.units.filter((u) => u.side === 'enemy').reduce((t, e) => t + expForEnemy(e), 0);
+      const notes = [];
+      const lvPopups = [];
+      grantExp(resolution.nextSave, gain, notes, [], lvPopups);
+      const expLine = `経験値 +${gain}（倒した敵の分、全員に）`;
+      const first = resolution.popups[0];
+      if (first) resolution.popups = [{ ...first, bullets: [expLine, ...(first.bullets || [])] }, ...resolution.popups.slice(1), ...lvPopups];
+      else resolution.popups = [{ title: '勝利', bullets: [expLine] }, ...lvPopups];
     }
     const sceneId = resolution.sceneSpec ? startScene(resolution.sceneSpec) : null;
     applyStepResolution(resolution, sceneId);
@@ -7722,8 +7749,8 @@ ${combatsText}
   };
 
   const canAffordLodging = (spot) => {
-    if (saveData.worldState.yen < spot.cost) {
-      enqueuePopups([{ title: '宿泊費不足', bullets: [`宿泊には ${formatYen(spot.cost)} が必要です`], dialogues: [] }]);
+    if (saveData.worldState.yen < lodgingCost(spot, saveData)) {
+      enqueuePopups([{ title: '宿泊費不足', bullets: [`宿泊には ${formatYen(lodgingCost(spot, saveData))} が必要です`], dialogues: [] }]);
       return false;
     }
     if (spot.minFame && saveData.reputation.fame < spot.minFame) {
@@ -7853,11 +7880,11 @@ ${combatsText}
 
   const handleSleepAtLodging = async (spot, encounterNote = '') => {
     if (!saveData || isGenerating) return;
-    if (saveData.worldState.yen < spot.cost) {
+    if (saveData.worldState.yen < lodgingCost(spot, saveData)) {
       enqueuePopups([
         {
           title: '宿泊費不足',
-          bullets: [`宿泊には ${formatYen(spot.cost)} が必要です`],
+          bullets: [`宿泊には ${formatYen(lodgingCost(spot, saveData))} が必要です`],
           dialogues: [],
         },
       ]);
@@ -7881,7 +7908,7 @@ ${combatsText}
     }
 
     const nextSave = safeClone(saveData);
-    nextSave.worldState.yen -= spot.cost;
+    nextSave.worldState.yen -= lodgingCost(spot, saveData);
     const finishedDay = nextSave.worldState.day;
     nextSave.worldState.day += 1;
     nextSave.worldState.missionsToday = 0;
@@ -7919,7 +7946,7 @@ ${combatsText}
       const others = nightMembers.filter((x) => x !== id);
       const ev = { day: nextSave.worldState.day, memberId: id, manifestId: m.id, side: m.side, traitId: m.traitId, line: manifestTexts(care, id, m, {}).line };
       if (m.id === 'R-1') {
-        ev.harmYen = spot.cost;
+        ev.harmYen = lodgingCost(spot, saveData);
         nextSave.worldState.yen = Math.max(0, nextSave.worldState.yen - ev.harmYen);
         const mm = nextSave.party.find((x) => x.id === id);
         if (mm) {
@@ -10990,7 +11017,12 @@ ${combatsText}
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-extrabold text-slate-100">{spot.name}</span>
                           <span className="font-mono font-extrabold text-amber-300 shrink-0">
-                            {spot.cost === 0 ? '無料' : formatYen(spot.cost)}
+                            {spot.cost === 0 ? '無料' : formatYen(lodgingCost(spot, saveData))}
+                            {spot.cost > 0 && lodgingHeads(saveData) > 1 && (
+                              <span className="block text-[9px] font-bold text-slate-400 text-right">
+                                {formatYen(spot.cost)}×{lodgingHeads(saveData)}人
+                              </span>
+                            )}
                           </span>
                         </div>
                         <p className="text-[10px] text-slate-400">{spot.desc}</p>
