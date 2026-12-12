@@ -1,7 +1,8 @@
-// 人を導く（支え合い 第1.5段）の計算部品。仕様は design/care_spec.md、文と数値は design/lead_draft.xlsx。
-// 仲間の癖・問題行動・良い行動・対処・成熟・防げない出来事。状態は care.people[id].lead に入る。
+// 人を導く（特性：表と裏）の計算部品。仕様は design/care_spec.md、文と数値は design/lead_draft.xlsx。
+// 仲間の特性は、良く出れば表・悪く出れば裏。どちらが出るかは自覚・心身の状態・信頼で決まる。
+// プレイヤーのフィードバック（裏には叱る・諭す…、表には認める）で自覚が育つ。状態は care.people[id].lead に入る。
 import LEAD from './lead.generated.json';
-import { rel, stageOf, airOf, fillText } from './care_engine.js';
+import { rel, stageOf, fillText } from './care_engine.js';
 
 export const LEAD_DATA = LEAD;
 const num = (k, d) => {
@@ -9,42 +10,56 @@ const num = (k, d) => {
   return Number.isFinite(v) ? v : d;
 };
 export const LEAD_RULES = {
-  battleCap: num('問題行動:1回の戦闘での最大数', 2),
-  stageGrowth: num('問題行動:段階による増え方（1段階ごと）', 0.5),
-  defiantDays: num('問題行動:反発したあと起きやすくなる日数', 3),
-  defiantMult: 1.5,
-  improveDamp: num('対処:改めたときの癖の減り', 0.8),
-  shockEveryDays: num('防げない出来事:起きる間隔の目安', 7),
-  incidentScale: num('問題行動:全体の起きやすさ（倍）', 0.35), // シミュレーターで調整：序盤1日3件ほど
-  growthMission: 0.15, // 依頼を共にこなすたびの成長点
-  growthDice: 0.5, // 判定役で成功したときの成長点
-  playerCost: { scold: 4, coach: 3, trust: 2, bench: 2, cover: 2, ignore: 0 },
+  rates: {
+    battle: num('頻度:戦闘：仲間1人が特性を表か裏で出す確率', 55) / 100,
+    dice: num('頻度:ダイス：1行程で誰かが出す確率（1人あたり）', 15) / 100,
+    mission: num('頻度:依頼の決着：1人あたり', 15) / 100,
+    town: num('頻度:町：1人あたり', 25) / 100,
+    rest: num('頻度:休息：1人あたり', 25) / 100,
+    morning: num('頻度:朝の無駄遣い（楽天家の裏）：1人あたり', 8) / 100,
+  },
+  defiantDays: num('反発:反発したあと裏に出やすくなる日数', 3),
+  cockyDays: 2,
+  masteredPower: 1.2,
+  growthMission: 0.15,
+  growthDice: 0.5,
+  growthFeedback: num('成長:フィードバックが届いたときの成長点', 2),
+  playerCost: { scold: 4, coach: 3, trust: 2, bench: 2, cover: 2, ignore: 0, praise: 0 },
 };
 const R = LEAD_RULES;
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const rnd = (rng) => (rng ? rng() : Math.random());
 const pick = (arr, rng) => arr[Math.floor(rnd(rng) * arr.length)];
 
-export const FLAW_BY_ID = Object.fromEntries(LEAD.flaws.map((f) => [f.id, f]));
-export const INCIDENT_BY_ID = Object.fromEntries(LEAD.incidents.map((i) => [i.id, i]));
+export const TRAIT_BY_ID = Object.fromEntries(LEAD.traits.map((t) => [t.id, t]));
+export const MANIFEST_BY_ID = Object.fromEntries(LEAD.manifests.map((m) => [m.id, m]));
 export const GOOD_BY_ID = Object.fromEntries(LEAD.goods.map((g) => [g.id, g]));
 
-// 仲間に癖を付ける（性格の文の言葉→なければランダム）。1〜2つ
+// 仲間に特性を付ける（性格の文の言葉→なければランダム）。1〜2つ。以前の「癖」（減り具合）は自覚に引き継ぐ
 export function ensureLead(p, text = '', rng) {
   if (!p || p.isPlayer) return null;
-  if (p.lead) return p.lead;
-  const scored = LEAD.flaws
-    .map((f) => ({ id: f.id, score: f.keywords.filter((k) => text.includes(k)).length }))
-    .filter((f) => f.score > 0)
-    .sort((a, b) => b.score - a.score)
-    .map((f) => f.id);
-  const count = rnd(rng) < 0.5 ? 1 : 2;
-  const flaws = scored.slice(0, count);
-  while (flaws.length < count) {
-    const f = pick(LEAD.flaws, rng).id;
-    if (!flaws.includes(f)) flaws.push(f);
+  if (p.lead?.traits) return p.lead;
+  if (p.lead?.flaws) {
+    const traits = {};
+    Object.entries(p.lead.flaws).forEach(([id, damp]) => {
+      if (TRAIT_BY_ID[id]) traits[id] = { xp: damp <= 0.65 ? 5 : damp <= 0.85 ? 2 : 0 };
+    });
+    p.lead = { ...p.lead, traits };
+    delete p.lead.flaws;
+    return p.lead;
   }
-  p.lead = { flaws: Object.fromEntries(flaws.map((f) => [f, 1])), points: 0, defiantUntil: 0, benched: false, hiddenInjury: false };
+  const scored = LEAD.traits
+    .map((t) => ({ id: t.id, score: t.keywords.filter((k) => text.includes(k)).length }))
+    .filter((t) => t.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .map((t) => t.id);
+  const count = rnd(rng) < 0.5 ? 1 : 2;
+  const ids = scored.slice(0, count);
+  while (ids.length < count) {
+    const t = pick(LEAD.traits, rng).id;
+    if (!ids.includes(t)) ids.push(t);
+  }
+  p.lead = { traits: Object.fromEntries(ids.map((t) => [t, { xp: 0 }])), points: 0, defiantUntil: 0, benched: false, hiddenInjury: false };
   return p.lead;
 }
 
@@ -66,117 +81,133 @@ export function addGrowth(p, pts) {
   return after > before ? LEAD.maturity[after].name : null;
 }
 
-// 問題行動の起きやすさ
-export function incidentChance(care, id, incident, { day = 0, bossFight = false } = {}) {
-  const p = care.people[id];
-  if (!p?.lead) return 0;
-  const damp = Math.max(0, ...incident.flaws.map((f) => p.lead.flaws[f] || 0));
-  if (!damp) return 0;
-  const trust = rel(care, id, 'player').t;
-  const mat = LEAD.maturity[maturityIndex(p)].incidentMult;
-  let chance =
-    incident.base *
-    (1 + stageOf(p) * R.stageGrowth) *
-    (1 - trust / 200) *
-    mat *
-    (1.2 - airOf(care) / 250) *
-    damp *
-    R.incidentScale;
-  if (p.lead.defiantUntil && day < p.lead.defiantUntil) chance *= R.defiantMult;
-  if (bossFight && incident.id === 'B-4') chance *= 1.5;
-  return clamp(chance, 0, 0.9);
+export function awarenessIndex(p, traitId) {
+  const xp = p?.lead?.traits?.[traitId]?.xp || 0;
+  let idx = 0;
+  LEAD.awareness.forEach((a, i) => {
+    if (xp >= a.xp) idx = i;
+  });
+  return idx;
 }
 
-// その場面で起きる問題行動を1つ（なければ null）。filter で場面ごとの条件を足せる
-export function rollIncident(care, id, scene, ctx = {}, rng, filter = null) {
-  const list = LEAD.incidents.filter((i) => i.scene === scene && (!filter || filter(i)));
-  for (const inc of list.sort(() => rnd(rng) - 0.5)) {
-    if (rnd(rng) < incidentChance(care, id, inc, ctx)) return inc;
+// 表が出る割合：自覚の段階が基本。張りつめるほど裏、信頼が厚いほど表。反発中・調子に乗っている間は裏に傾く
+export function lightChance(care, id, traitId, day = 0) {
+  const p = care.people[id];
+  if (!p?.lead?.traits?.[traitId]) return 0;
+  const t = p.lead.traits[traitId];
+  let c = LEAD.awareness[awarenessIndex(p, traitId)].lightPct;
+  c -= stageOf(p) * 0.1;
+  c += (rel(care, id, 'player').t - 20) / 300;
+  c += (1 - LEAD.maturity[maturityIndex(p)].incidentMult) * 0.2;
+  if (p.lead.defiantUntil && day < p.lead.defiantUntil) c -= 0.2;
+  if (t.cockyUntil && day < t.cockyUntil) c -= 0.2;
+  return clamp(c, 0.05, 0.95);
+}
+
+// その場面で、特性が表か裏で出るか。出なければ null
+// opts.rate で確率を上書き、opts.filter で現れ方を絞れる
+export function rollManifest(care, id, scene, { day = 0, rate = null, filter = null, bossFight = false } = {}, rng) {
+  const p = care.people[id];
+  if (!p?.lead?.traits) return null;
+  let chance = rate ?? R.rates[scene] ?? 0;
+  if (rnd(rng) >= chance) return null;
+  const owned = Object.keys(p.lead.traits).filter((tid) => LEAD.manifests.some((m) => m.scene === scene && m.traits.includes(tid) && (!filter || filter(m))));
+  if (!owned.length) return null;
+  const traitId = pick(owned, rng);
+  let light = lightChance(care, id, traitId, day);
+  if (bossFight && traitId === 'F-6') light -= 0.15; // 慎重な人は強敵の前ですくみやすい
+  const side = rnd(rng) < light ? 'light' : 'shadow';
+  const pool = LEAD.manifests.filter((m) => m.scene === scene && m.side === side && m.traits.includes(traitId) && (!filter || filter(m)));
+  if (!pool.length) return null;
+  const m = pick(pool, rng);
+  if (!p.known.includes(`trait:${traitId}`)) p.known.push(`trait:${traitId}`);
+  return { ...m, traitId, power: awarenessIndex(p, traitId) >= 3 && side === 'light' ? R.masteredPower : 1 };
+}
+
+// 現れ方の文（語りと本人の台詞）
+export function manifestTexts(care, id, m, names) {
+  const vent = care.people[id]?.traits?.vent || 'say';
+  const line = m.side === 'light' ? m.lines.say : m.lines[vent] || m.lines.say;
+  return { narration: fillText(m.narration, names), line: fillText(line || '', names) };
+}
+
+// 良い行動（成熟）：頼れる仲間から
+export function goodChance(care, id) {
+  const p = care.people[id];
+  if (!p?.lead) return 0;
+  const idx = maturityIndex(p);
+  return idx >= 2 ? LEAD.maturity[idx].goodChance : 0;
+}
+
+function weightedPick(probs, rng) {
+  const total = Object.values(probs).reduce((t, w) => t + w, 0);
+  let roll = rnd(rng) * total;
+  for (const [k, w] of Object.entries(probs)) {
+    roll -= w;
+    if (roll <= 0) return k;
   }
-  return null;
+  return Object.keys(probs).pop();
 }
 
-// 良い行動の起きやすさ：頼れる仲間以上（値切りは一人前以上）。克服した癖に結びつく行動ほど出やすい
-export function goodChance(care, id, goodId) {
-  const p = care.people[id];
-  if (!p?.lead) return 0;
-  const idx = maturityIndex(p);
-  const need = goodId === 'G-5' ? 1 : 2;
-  if (idx < need) return 0;
-  const base = LEAD.maturity[idx].goodChance;
-  const linked = LEAD.flaws.some((f) => f.goods.includes(goodId) && p.lead.flaws[f.id] !== undefined && p.lead.flaws[f.id] <= R.improveDamp);
-  return clamp(base * (linked ? 1.5 : 0.8), 0, 0.6);
-}
-export function rollGood(care, id, scene, rng) {
-  const list = LEAD.goods.filter((g) => g.scene === scene);
-  for (const g of list) if (rnd(rng) < goodChance(care, id, g.id)) return g;
-  return null;
-}
-
-// 問題行動の文（語りと本人の台詞）
-export function incidentTexts(care, id, incident, names) {
-  const p = care.people[id];
-  const vent = p?.traits?.vent || 'say';
-  return {
-    narration: fillText(incident.narration, names),
-    line: fillText(incident.lines[vent] || '', names),
-  };
-}
-
-// 対処：結果（改める／反発する／萎縮する／効かない）と、その影響
-export function respond(care, id, incident, response, { day = 0, observers = [], names = {}, rng } = {}) {
+// フィードバック：裏には scold/coach/trust/bench/cover/ignore、表には praise（認める）
+export function feedback(care, id, m, response, { day = 0, observers = [], names = {}, rng } = {}) {
   const p = care.people[id];
   const idx = maturityIndex(p);
-  const probs = { ...LEAD.responses[response][idx] };
-  const trust = rel(care, id, 'player').t;
-  probs.improve *= 0.7 + trust / 100;
-  if (response === 'scold' && p.w >= 50) probs.shrink *= 1.5;
-  const result = Object.entries(probs).reduce(
-    (acc, [k, w]) => {
-      acc.roll -= w;
-      if (acc.pick === null && acc.roll <= 0) acc.pick = k;
-      return acc;
-    },
-    { roll: rnd(rng) * Object.values(probs).reduce((t, w) => t + w, 0), pick: null }
-  ).pick || 'none';
-
+  const traitId = m.traitId || m.traits.find((t) => p.lead.traits[t]) || m.traits[0];
+  const trait = p.lead.traits[traitId] || (p.lead.traits[traitId] = { xp: 0 });
   const link = rel(care, id, 'player');
-  const flawId = incident.flaws.find((f) => p.lead.flaws[f] !== undefined) || incident.flaws[0];
+  const beforeAware = awarenessIndex(p, traitId);
+  let result;
   let grew = null;
-  if (result === 'improve') {
-    if (p.lead.flaws[flawId] !== undefined) p.lead.flaws[flawId] *= R.improveDamp;
-    grew = addGrowth(p, 3);
-    link.t = clamp(link.t + 3, 0, 100);
-  } else if (result === 'defy') {
-    link.t = clamp(link.t - 8, 0, 100);
-    p.r = clamp(p.r + 10, 0, 100);
-    p.lead.defiantUntil = day + R.defiantDays;
-  } else if (result === 'shrink') {
-    p.w = clamp(p.w + 12, 0, 100);
-  }
-  // 対処そのものの影響
-  if (response === 'bench') {
-    p.lead.benchNext = true;
-    care.air = clamp(care.air + 3, 0, 100);
-    link.t = clamp(link.t - 5, 0, 100);
-  }
-  if (response === 'cover') {
-    link.t = clamp(link.t + 10, 0, 100);
-    observers.forEach((o) => (rel(care, o, 'player').t = clamp(rel(care, o, 'player').t - 2, 0, 100)));
-  }
-  if (response === 'ignore') {
-    if (p.lead.flaws[flawId] !== undefined) p.lead.flaws[flawId] = Math.min(1.5, p.lead.flaws[flawId] * 1.1);
-    observers.forEach((o) => (rel(care, o, 'player').t = clamp(rel(care, o, 'player').t - 1, 0, 100)));
+  if (response === 'praise') {
+    const probs = { ...LEAD.praise[idx] };
+    probs.accept *= 0.7 + link.t / 100;
+    result = weightedPick(probs, rng);
+    if (result === 'accept') {
+      trait.xp += 1;
+      grew = addGrowth(p, R.growthFeedback);
+      link.t = clamp(link.t + 4, 0, 100);
+    } else if (result === 'cocky') {
+      trait.cockyUntil = day + R.cockyDays;
+    }
+  } else {
+    const probs = { ...LEAD.responses[response][idx] };
+    probs.improve *= 0.7 + link.t / 100;
+    if (response === 'scold' && p.w >= 50) probs.shrink *= 1.5;
+    result = weightedPick(probs, rng);
+    if (result === 'improve') {
+      trait.xp += 1;
+      grew = addGrowth(p, R.growthFeedback);
+      link.t = clamp(link.t + 3, 0, 100);
+    } else if (result === 'defy') {
+      link.t = clamp(link.t - 8, 0, 100);
+      p.r = clamp(p.r + 10, 0, 100);
+      p.lead.defiantUntil = day + R.defiantDays;
+    } else if (result === 'shrink') {
+      p.w = clamp(p.w + 12, 0, 100);
+    }
+    if (response === 'bench') {
+      p.lead.benchNext = true;
+      care.air = clamp(care.air + 3, 0, 100);
+      link.t = clamp(link.t - 5, 0, 100);
+    }
+    if (response === 'cover') {
+      link.t = clamp(link.t + 10, 0, 100);
+      observers.forEach((o) => (rel(care, o, 'player').t = clamp(rel(care, o, 'player').t - 2, 0, 100)));
+    }
+    if (response === 'ignore') {
+      trait.xp = Math.max(0, trait.xp - 0.5);
+      observers.forEach((o) => (rel(care, o, 'player').t = clamp(rel(care, o, 'player').t - 1, 0, 100)));
+    }
   }
   const pl = care.people.player;
   if (pl) pl.r = clamp(pl.r + (R.playerCost[response] || 0), 0, 100);
-  // 癖が分かる（人物メモ）
-  if (!p.known.includes(`flaw:${flawId}`)) p.known.push(`flaw:${flawId}`);
-
+  const afterAware = awarenessIndex(p, traitId);
   const vent = p.traits?.vent || 'say';
   return {
     result,
     grew,
+    awareUp: afterAware > beforeAware ? LEAD.awareness[afterAware].memo[traitId] : null,
     playerLine: fillText(LEAD.responseLines.player[response] || '', names),
     memberLine: fillText(LEAD.responseLines.result[result]?.[vent] || '', names),
   };
@@ -184,7 +215,8 @@ export function respond(care, id, incident, response, { day = 0, observers = [],
 
 // 防げない出来事（7日に1回ほど、誰かに）
 export function rollShock(care, ids, rng) {
-  if (!ids.length || rnd(rng) >= 1 / R.shockEveryDays) return null;
+  const every = num('防げない出来事:起きる間隔の目安', 7);
+  if (!ids.length || rnd(rng) >= 1 / every) return null;
   const id = pick(ids, rng);
   const shock = pick(LEAD.shocks, rng);
   const p = care.people[id];
@@ -193,8 +225,13 @@ export function rollShock(care, ids, rng) {
   return { id, shock };
 }
 
-// 人物メモに出す癖の文
-export function flawMemo(key) {
-  const f = FLAW_BY_ID[key.replace('flaw:', '')];
-  return f ? `癖：${f.name}（${f.desc}）` : null;
+// 人物メモ：表に出たことのある特性について、今の自覚の段階の文
+export function traitMemo(p) {
+  if (!p?.lead?.traits) return [];
+  return Object.keys(p.lead.traits)
+    .filter((tid) => p.known.includes(`trait:${tid}`))
+    .map((tid) => {
+      const a = LEAD.awareness[awarenessIndex(p, tid)];
+      return `【${TRAIT_BY_ID[tid].name}】${a.memo[tid]}（${a.name}）`;
+    });
 }

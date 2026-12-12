@@ -236,6 +236,7 @@ export function needsInput(s) {
 }
 
 export function skillCost(s, u, sk) {
+  if (u.freeSkillOnce) return 0;
   if (s.fx.freeSkillUnitId && s.fx.freeSkillUnitId === u.id && !u.freeSkillUsed) return 0;
   return (sk.cost || 0) + (s.fx.skillCostPlus || 0);
 }
@@ -322,7 +323,7 @@ function leadOverride(s, env, u, cmd, out) {
   if (!L) return cmd;
   const team = allies(s).filter(isAlive);
   const nameOf = (id) => (unitById(s, id) || {}).name || '';
-  // 良い行動：危ない仲間を、指示を待たずに支える
+  // 良い行動（成熟）：危ない仲間を、指示を待たずに支える
   if (L.goodSupport && cmd.type !== 'skill') {
     const weak = team.filter((a) => a.id !== u.id && a.hp / a.maxHp < 0.35).sort((a, b) => a.hp / a.maxHp - b.hp / b.maxHp)[0];
     const heal = (u.skills || []).find((sk) => sk.effect === 'heal' && sk.target !== 'self' && skillUsability(s, u, sk).ok);
@@ -334,42 +335,95 @@ function leadOverride(s, env, u, cmd, out) {
       return { type: 'skill', skillId: heal.id, targetId: weak.id };
     }
   }
-  const inc = L.incident;
-  if (!inc || inc.done || (u.turns || 0) < inc.atTurn || (s.incidentCount || 0) >= (s.incidentCap || 2)) return cmd;
+  // 特性（表と裏）：戦闘の始めに決めた番に出る。条件がそろわなければ次の番へ持ち越す
+  const plan = L.plan;
+  if (!plan || plan.done || (u.turns || 0) < plan.atTurn) return cmd;
+  const sk0 = cmd.type === 'skill' ? (u.skills || []).find((x) => x.id === cmd.skillId) : null;
+  const offensive = cmd.type === 'attack' || (sk0 && isOffensiveSkill(sk0));
   let next = cmd;
   let other = '';
-  if (inc.id === 'B-1') {
-    next = autoCommand(s, env, u);
-    if (next.type === 'flee') next = { type: 'attack' };
-  } else if (inc.id === 'B-2') {
-    const big = (u.skills || []).filter((sk) => isOffensiveSkill(sk) && sk.effect !== 'charge' && skillUsability(s, u, sk).ok).sort((a, b) => skillPower(b) - skillPower(a))[0];
-    if (!big) return cmd;
-    next = { type: 'skill', skillId: big.id };
-  } else if (inc.id === 'B-3') {
-    next = null;
-  } else if (inc.id === 'B-4') {
-    next = { type: 'defend' };
-  } else if (inc.id === 'B-5') {
-    const sk = cmd.type === 'skill' ? (u.skills || []).find((x) => x.id === cmd.skillId) : null;
-    const supportive = sk && (sk.effect === 'heal' || sk.effect.startsWith('buff_'));
-    const targetId = sk && sk.target === 'ally' ? cmd.targetId : null;
-    const grudged = (L.grudges || []).find((g) => (targetId ? g === targetId : sk && sk.target === 'allies' && team.some((a) => a.id === g)));
-    if (!supportive || !grudged) return cmd;
-    other = nameOf(grudged);
-    next = { type: 'attack' };
-  } else if (inc.id === 'B-6') {
-    const sk = cmd.type === 'skill' ? (u.skills || []).find((x) => x.id === cmd.skillId) : null;
-    const careful = cmd.type === 'defend' || cmd.type === 'flee' || (sk && sk.effect === 'heal');
-    if (u.hp / u.maxHp >= 0.3 || !careful) return cmd;
-    next = { type: 'attack' };
+  let announce = true;
+  switch (plan.id) {
+    // ---- 表 ----
+    case 'L-1': // 先陣の一撃
+      if (!offensive) return cmd;
+      u.dmgBoostOnce = 1.5 * (plan.power || 1);
+      break;
+    case 'L-2': // 見切り
+      u.dodgeBonus = 0.35 * (plan.power || 1);
+      break;
+    case 'L-3': // 機転
+      next = autoCommand(s, env, u);
+      if (next.type === 'flee') next = { type: 'attack' };
+      u.freeSkillOnce = true;
+      break;
+    case 'L-4': {
+      // 奮い立つ
+      const hurt = allies(s).some((a) => a.id !== u.id && (a.hp <= 0 || a.hp / a.maxHp < 0.5));
+      if (!offensive || !hurt) return cmd;
+      u.dmgBoostOnce = 1.4 * (plan.power || 1);
+      break;
+    }
+    case 'L-5': // 軽口
+      team.forEach((a) => {
+        a.sp = Math.min(a.maxSp, a.sp + Math.round(a.maxSp * 0.05 * (plan.power || 1)));
+        a.mp = Math.min(a.maxMp, a.mp + Math.round(a.maxMp * 0.05 * (plan.power || 1)));
+      });
+      break;
+    case 'L-6': // 落ち着き
+      u.quickNext = true;
+      break;
+    case 'L-7': // 踏みとどまる（実際に倒れそうになったときに知らせる）
+      u.gritOnce = { narration: plan.narration, line: plan.line };
+      announce = false;
+      break;
+    // ---- 裏 ----
+    case 'B-1':
+      next = autoCommand(s, env, u);
+      if (next.type === 'flee') next = { type: 'attack' };
+      break;
+    case 'B-2': {
+      const big = (u.skills || []).filter((x) => isOffensiveSkill(x) && x.effect !== 'charge' && skillUsability(s, u, x).ok).sort((a, b) => skillPower(b) - skillPower(a))[0];
+      if (!big) return cmd;
+      next = { type: 'skill', skillId: big.id };
+      break;
+    }
+    case 'B-3':
+      next = null;
+      break;
+    case 'B-4':
+      next = { type: 'defend' };
+      break;
+    case 'B-5': {
+      const supportive = sk0 && (sk0.effect === 'heal' || sk0.effect.startsWith('buff_'));
+      const targetId = sk0 && sk0.target === 'ally' ? cmd.targetId : null;
+      const grudged = (L.grudges || []).find((g) => (targetId ? g === targetId : sk0 && sk0.target === 'allies' && team.some((a) => a.id === g)));
+      if (!supportive || !grudged) return cmd;
+      other = nameOf(grudged);
+      next = { type: 'attack' };
+      break;
+    }
+    case 'B-6': {
+      const careful = cmd.type === 'defend' || cmd.type === 'flee' || (sk0 && sk0.effect === 'heal');
+      if (u.hp / u.maxHp >= 0.3 || !careful) return cmd;
+      next = { type: 'attack' };
+      break;
+    }
+    case 'B-7': // 油断
+      if (!offensive) return cmd;
+      u.dmgBoostOnce = 0.5;
+      break;
+    default:
+      return cmd;
   }
-  inc.done = true;
-  s.incidentCount = (s.incidentCount || 0) + 1;
-  s.incidents = [...(s.incidents || []), { unitId: u.id, incidentId: inc.id }];
-  const fill = (t) => String(t || '').replace(/\{名前\}/g, u.name).replace(/\{相手\}/g, other);
-  emit(s, out, { kind: 'narration', actorId: u.id, incident: inc.id, text: fill(inc.narration) });
-  say(s, env, out, u, fill(inc.line));
-  s.keyMoments.push(fill(inc.narration));
+  plan.done = true;
+  if (announce) {
+    s.traitEvents = [...(s.traitEvents || []), { unitId: u.id, manifestId: plan.id, side: plan.side, traitId: plan.traitId }];
+    const fill = (t) => String(t || '').replace(/\{名前\}/g, u.name).replace(/\{相手\}/g, other);
+    emit(s, out, { kind: 'narration', actorId: u.id, trait: plan.side, text: fill(plan.narration) });
+    say(s, env, out, u, fill(plan.line));
+    s.keyMoments.push(fill(plan.narration));
+  }
   return next;
 }
 
@@ -377,7 +431,10 @@ function finishTurn(s, env, u, out, { keepStunGuard = false } = {}) {
   s.actions += 1;
   if (!keepStunGuard) u.stunGuard = false;
   tickEffects(u);
-  u.next = s.time + waitOf(u);
+  u.next = s.time + waitOf(u) * (u.quickNext ? 0.5 : 1);
+  u.quickNext = false;
+  u.dmgBoostOnce = undefined;
+  u.freeSkillOnce = false;
   checkOutcome(s, out);
   if (!s.outcome) beginNextTurn(s, env, out);
   else s.actorId = null;
@@ -389,6 +446,7 @@ function beginNextTurn(s, env, out) {
   s.time = Math.max(s.time, next.next);
   s.actorId = next.id;
   if (next.defending) next.defending = false; // 防御は「次の自分の番まで」
+  next.dodgeBonus = 0; // 見切りも「次の自分の番まで」
   // 心身が限界の人は、番が来ても固まることがある
   next.frozen = Boolean(next.side === 'ally' && next.freezeChance && !next.stunned && !next.charge && rnd(env) < next.freezeChance);
 }
@@ -425,7 +483,7 @@ function attackPower(s, env, u, isMagic, mult) {
   const stat = isMagic ? u.attr.int : u.attr.str;
   const daily = (isMagic && s.ctx.dailyBuff === 'magic_boost') || (!isMagic && s.ctx.dailyBuff === 'phys_boost') ? 1.12 : 1;
   const personal = (u.isPlayer ? s.ctx.condPowerMult : 1) * s.fx.allyAttackMult;
-  return stat * mult * (isMagic ? f.rangedMult : f.meleeMult) * daily * personal * effectMult(u, 'atk') * (u.careAtk || 1);
+  return stat * mult * (isMagic ? f.rangedMult : f.meleeMult) * daily * personal * effectMult(u, 'atk') * (u.careAtk || 1) * (u.dmgBoostOnce || 1);
 }
 
 function enemyDefense(target, isMagic) {
@@ -813,7 +871,7 @@ function enemyAct(s, env, e, out) {
   }
 
   const evadeBase = clamp(
-    0.06 + (agilityOf(target) - agilityOf(e)) * 0.012 + formationOf(env, target).evadeBonus * 0.01 + s.fx.evadeBonus,
+    0.06 + (agilityOf(target) - agilityOf(e)) * 0.012 + formationOf(env, target).evadeBonus * 0.01 + s.fx.evadeBonus + (target.dodgeBonus || 0),
     0.04,
     0.55
   );
@@ -845,6 +903,16 @@ function damageAlly(s, env, u, rawDmg, out) {
   if (u.isPlayer) s.tracker.damageTaken = (s.tracker.damageTaken || 0) + dmg;
   emit(s, out, { kind: 'damage', targetId: u.id, amount: dmg, text: `${u.name}に${dmg}のダメージ！` });
   if (u.hp > 0) return;
+  if (u.gritOnce) {
+    const g = u.gritOnce;
+    u.gritOnce = null;
+    u.hp = 1;
+    const fill = (t) => String(t || '').replace(/\{名前\}/g, u.name);
+    emit(s, out, { kind: 'heal', targetId: u.id, amount: 0, trait: 'light', text: fill(g.narration) });
+    say(s, env, out, u, fill(g.line));
+    s.traitEvents = [...(s.traitEvents || []), { unitId: u.id, manifestId: 'L-7', side: 'light', traitId: 'F-7' }];
+    return;
+  }
   // 不屈の絆：信頼の厚い仲間の呼びかけで主人公がHP1で踏みとどまる（1戦闘1回）
   if (u.isPlayer) {
     const bond = allies(s).find((a) => !a.isPlayer && isAlive(a) && (a.trust || 0) >= T.undyingTrust && !a.undyingUsed);
