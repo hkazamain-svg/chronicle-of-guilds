@@ -128,7 +128,8 @@ function lineFor(optId, scene) {
 
 // 声をかける。ev = { memberId, manifestId, traitId, side, harmYen }
 // 返り値：feedback の結果に、mark（相性・画面には出さない）、xp、覚えた選択肢、器の段階、ヒント、お金の出入りなどを足したもの
-export function applyOption(care, ev, optId, { day = 0, observers = [], names = {}, rng } = {}) {
+// boost：1on1で打ち解けているほど効きやすい（improve・bad の倍率）
+export function applyOption(care, ev, optId, { day = 0, observers = [], names = {}, rng, boost = null } = {}) {
   const L = ensureLeader(care);
   const id = ev.memberId;
   const p = care.people[id];
@@ -148,6 +149,10 @@ export function applyOption(care, ev, optId, { day = 0, observers = [], names = 
     cost: Math.round((opt?.cost || 0) * fx.cost),
     line: opt?.style ? lineFor(optId, m.scene) : undefined,
   };
+  if (boost) {
+    mods.improve *= boost.improve ?? 1;
+    mods.bad *= boost.bad ?? 1;
+  }
   if (pref?.like === style) mods.shift = R.likeShift;
   if (pref?.dislike === style) mods.shift = R.dislikeShift;
   if ((p.lead.fear || 0) >= R.fearHate) mods.defy = 2;
@@ -297,6 +302,33 @@ export function applyOption(care, ev, optId, { day = 0, observers = [], names = 
     if (pref.dislike === style) tip('dislike', LDR.prefs[pref.trait].hintDislike);
   }
   return out;
+}
+
+// 1on1の締めの約束（声をかけたときの後の効果だけを入れる）
+export function followUp(care, ev, optId, day = 0) {
+  const L = ensureLeader(care);
+  const id = ev.memberId;
+  const p = care.people[id];
+  if (!p?.lead) return null;
+  switch (optId) {
+    case 'M-2':
+      p.lead.promise = { amount: 500 * (ev.rank || 1) };
+      return `次に持ち味を見せたら ${p.lead.promise.amount}円 を渡す約束をした`;
+    case 'C-3':
+      L.pending.expect = { memberId: id };
+      return '次の戦い、期待に応えようとするだろう';
+    case 'T-3':
+      p.lead.goal = { traitId: ev.traitId, until: day + 3 };
+      return '3日のうちに持ち味を見せられるか、本人が決めた目標だ';
+    case 'L-1':
+      L.pending.vanguard = { memberId: id };
+      return '次の戦い、自分が先頭に立つ';
+    case 'V-2':
+      L.pending.roller = { memberId: id, mode: 'fix', growth: 3, trust: 5 };
+      return '次の依頼の判定役と段取りを任せる';
+    default:
+      return null;
+  }
 }
 
 // 表が出たとき：褒美の約束と、自分で決めた目標
